@@ -11,7 +11,7 @@ description: >-
 
 # Factory-lite
 
-Four conventions, adopted per project through local state, not repo files. Nothing is committed to the project. The state dir for a repo is `~/.agents/factory/<slug>/` where slug is the repo directory name; if another known project shares the name, prefix the parent directory (`<parent>-<name>`). On first use, seed the dir from the templates and fill in the Project section. The main session is the operator: it assigns, curates and integrates; subagents (scout, planner, worker, reviewer) do the work.
+Four conventions, adopted per project through local state, not repo files. Nothing is committed to the project. The state dir for a repo is `~/.agents/factory/<slug>/` where slug is the `HC_SESSION` name when set, otherwise the repo directory name; if another known project shares the name, prefix the parent directory (`<parent>-<name>`). On first use, seed the dir from the templates and fill in the Project section. The main session is the operator: it assigns, curates and integrates; subagents (scout, planner, worker, reviewer) do the work.
 
 ```text
 ~/.agents/factory/<slug>/
