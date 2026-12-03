@@ -1,5 +1,5 @@
 ---
-description: Full implementation workflow - scout gathers context, planner creates plan, worker (Gemini 4 Neon high) implements
+description: Full implementation workflow - scout gathers context, planner creates plan, worker (GLM 5.4) implements
 ---
 Task: $@
 
@@ -12,7 +12,7 @@ const TASK = "<task>";
 const DECISIONS = "<decisions>";
 const scout = await runs.run("scout", { agent: "scout", task: "Find all code relevant to: " + TASK });
 const plan = await runs.run("plan", { agent: "planner", task: "Create an implementation plan (with acceptance criteria) for: " + TASK + "\n\nSettled decisions:\n" + DECISIONS + "\n\nScout context:\n" + scout.output });
-return runs.run("implement", { agent: "worker", model: "openrouter/google/gemini-4-neon:high", task: "Implement this plan for: " + TASK + "\n\nPlan:\n" + plan.output });
+return runs.run("implement", { agent: "worker", model: "openrouter/z-ai/glm-5.4", task: "Implement this plan for: " + TASK + "\n\nPlan:\n" + plan.output });
 ```
 
 Return the worker's report.
