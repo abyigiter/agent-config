@@ -4,7 +4,7 @@
 
 ## Tasks
 
-Tasks and bugs are tracked in `TODO.md` at the repo root. Start each item with `- [ ] (N) Title`; N is the largest number in the file plus one, never changed, never reused. Refer to a TODO item as `(N)`; reserve `#N` for GitHub issues and pull requests. Record fields (`owner`, `criteria`, `work`, `verdict`, `next`) as four-space `*` bullets as they become known.
+Tasks and bugs are tracked in `TODO.md` next to this brief (local state, `~/.agents/factory/<slug>/`; nothing of this is committed to the repo). Start each item with `- [ ] (N) Title`; N is the largest number in the file plus one, never changed, never reused. Refer to a TODO item as `(N)`; reserve `#N` for GitHub issues and pull requests. Record fields (`owner`, `criteria`, `work`, `verdict`, `next`) as four-space `*` bullets as they become known.
 
 ```markdown
 - [ ] (2) Title
@@ -35,4 +35,4 @@ The team works through ready items on its own; the owner sets direction. The ope
 
 ## Notes
 
-Enabled. Location: `notes/`, folders: `activity/`. See the factory-lite skill's references/notes.md for the convention.
+Enabled. Location: `notes/` in this state dir, folders: `activity/`. See the factory-lite skill's references/notes.md for the convention.

@@ -2,23 +2,31 @@
 name: factory-lite
 description: >-
   Solo-operator conventions adapted from pkieltyka/factory (MIT), minus the
-  herdr-core/rodeo machinery: per-project FACTORY.md brief, TODO.md task
-  tracker, notes/learning loop, and review rules. Use when a project has a
-  FACTORY.md, when creating one, when running implement workflows there, or
-  when curating learned: lines into notes.
+  herdr-core/rodeo machinery: local FACTORY.md brief, TODO.md task tracker,
+  notes/learning loop, and review rules. State lives per project in
+  ~/.agents/factory/<slug>/, never in the repos. Use when a project has
+  factory state, when setting one up, when running implement workflows there,
+  or when curating learned: lines into notes.
 ---
 
 # Factory-lite
 
-Four conventions, adopted per project via a committed `FACTORY.md`. The main session is the operator: it assigns, curates and integrates; subagents (scout, planner, worker, reviewer) do the work.
+Four conventions, adopted per project through local state, not repo files. Nothing is committed to the project. The state dir for a repo is `~/.agents/factory/<slug>/` where slug is the repo directory name; if another known project shares the name, prefix the parent directory (`<parent>-<name>`). On first use, seed the dir from the templates and fill in the Project section. The main session is the operator: it assigns, curates and integrates; subagents (scout, planner, worker, reviewer) do the work.
+
+```text
+~/.agents/factory/<slug>/
+  FACTORY.md      brief, seeded from templates/FACTORY.md
+  TODO.md         task tracker, seeded from templates/TODO.md
+  notes/activity/ working notes
+```
 
 ## 1. Project brief
 
-Start new team projects from [templates/FACTORY.md](templates/FACTORY.md), commit it at the repo root. It names the tracker, the workflow and the notes policy, so any session or teammate picks the same rules up. Keep it short; it is a contract, not a wiki.
+`FACTORY.md` in the state dir, seeded from [templates/FACTORY.md](templates/FACTORY.md). It names the tracker, the workflow and the notes policy, so any session picks the same rules up. Keep it short; it is a contract, not a wiki.
 
 ## 2. Task tracker
 
-[templates/TODO.md](templates/TODO.md) at the repo root. The format is the point:
+`TODO.md` next to the brief, seeded from [templates/TODO.md](templates/TODO.md). The format is the point:
 
 - Items are numbered once and never renumbered: `- [ ] (N) Title`. `(N)` refers to TODO items; reserve `#N` for GitHub issues and PRs.
 - `## Ready` is the assignment gate: only the owner puts items there. Agents never self-assign ready work.
@@ -30,8 +38,8 @@ Start new team projects from [templates/FACTORY.md](templates/FACTORY.md), commi
 When the brief enables notes ([references/notes.md](references/notes.md) has the full rules):
 
 - Every implement or fix report may end with exactly one `learned: <what a later task would otherwise get wrong>` line. Non-obvious, verified, durable, or nothing: most reports have none.
-- Only the operator writes note files. After a run, promote qualifying `learned:` lines into `notes/activity/` as `learning` or `decision` notes; leave observations as files with `status: provisional`.
-- Before non-trivial work, read the notes the task links and search `notes/` once for the task's terms. A verified learning binds until superseded; everything else is a hint to check against the code.
+- Only the operator writes note files. After a run, promote qualifying `learned:` lines into `<state dir>/notes/activity/` as `learning` or `decision` notes; leave observations as files with `status: provisional`.
+- Before non-trivial work, read the notes the task links and search the state dir's `notes/` once for the task's terms. A verified learning binds until superseded; everything else is a hint to check against the code.
 - Supersede stale notes, never rewrite them.
 
 ## 4. Review rules
