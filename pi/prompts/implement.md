@@ -17,4 +17,4 @@ return runs.run("implement", { agent: "worker", model: "openrouter/z-ai/glm-5.4"
 
 Return the worker's report.
 
-Notes: if the project has a FACTORY.md enabling notes (factory-lite skill), append to the worker task string: `End your report with a learned: <one line> for anything non-obvious, verified and durable that later tasks would otherwise get wrong; otherwise no learned line.` After the run, promote qualifying `learned:` lines into the project's notes yourself per the factory-lite skill.
+Notes: if this project has factory state (factory-lite skill: FACTORY.md in `~/.agents/factory/<repo-dir-name>/`), append to the worker task string: `End your report with a learned: <one line> for anything non-obvious, verified and durable that later tasks would otherwise get wrong; otherwise no learned line.` After the run, promote qualifying `learned:` lines into the state dir's notes yourself per the factory-lite skill.
