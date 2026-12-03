@@ -46,6 +46,49 @@
         },
         {
           "type": "chat",
+          "id": "z-ai/glm-5.4",
+          "name": "Z.ai: GLM 5.4",
+          "api": "openai-completions",
+          "baseUrl": "https://openrouter.ai/api/v1",
+          "provider": "openrouter",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": null,
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          },
+          "input": ["text", "image"],
+          "cost": {
+            "input": 1.4,
+            "output": 4.4,
+            "cacheRead": 0.26,
+            "cacheWrite": 0
+          },
+          "contextWindow": 1048576,
+          "maxTokens": 943718,
+          "compat": {
+            "supportsDeveloperRole": false,
+            "thinkingFormat": "openrouter",
+            "supportsStrictMode": true,
+            "sendSessionAffinityHeaders": true
+          },
+          "inputLimits": {
+            "images": {
+              "resize": {
+                "maxWidth": 2000,
+                "maxHeight": 2000,
+                "maxBytes": 4718592,
+                "jpegQuality": 80
+              }
+            }
+          }
+        },
+        {
+          "type": "chat",
           "id": "z-ai/glm-5.3-flash:nitro",
           "name": "Z.ai: GLM 5.3 Flash (Nitro)",
           "api": "openai-completions",
