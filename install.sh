@@ -40,6 +40,7 @@ link_skill() {
 skills=(
   agent-browser
   development
+  factory-lite
   fix-pr-comments
   go
   grilling

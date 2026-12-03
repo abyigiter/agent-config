@@ -1,0 +1,7 @@
+interface:
+  display_name: "Factory-lite"
+  short_description: "Solo-operator team conventions: brief, tracker, notes, review"
+  default_prompt: "Use $factory-lite conventions for this project's agent team work."
+
+policy:
+  allow_implicit_invocation: true

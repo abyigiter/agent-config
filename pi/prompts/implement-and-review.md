@@ -19,3 +19,5 @@ return { worker: fix.output, review: review.output, stillBlocked: blocked(review
 ```
 
 Return the final worker report and the reviewer's verdict. If stillBlocked is true, stop and ask me.
+
+Review rules (factory-lite skill): a verdict names what it reviewed (the exact commit via `git rev-parse HEAD`, or the changed paths for uncommitted work) and marks each acceptance criterion `met` / `not met` / `met but not tested`. If the change could lose data or touch security, run a second independent reviewer on the same commit and integrate only after both approve. The two-round escalation above already covers the loop limit.
