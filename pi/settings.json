@@ -1,9 +1,10 @@
 {
   "theme": "macchiato",
   "defaultProvider": "openrouter",
-  "defaultModel": "z-ai/glm-5.3-flash:nitro",
+  "defaultModel": "z-ai/glm-5.4",
   "defaultThinkingLevel": "high",
   "modelThinkingLevels": {
+    "openrouter/z-ai/glm-5.4": "max",
     "openrouter/x-ai/grok-4.7": "high",
     "openrouter/anthropic/claude-haiku-5.5": "xhigh",
     "openrouter/z-ai/glm-5.3-flash": "max",
