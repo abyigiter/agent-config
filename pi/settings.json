@@ -12,6 +12,7 @@
     "openrouter/openai/gpt-6-luna": "max"
   },
   "enabledModels": [
+    "z-ai/glm-5.4",
     "z-ai/glm-5.3",
     "z-ai/glm-5.3-flash",
     "z-ai/glm-5.3-flash:nitro",
