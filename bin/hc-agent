@@ -91,8 +91,9 @@ for s in json.load(sys.stdin)["spaces"]:
   [[ -n "$pane" ]] || { print -u2 "hc-agent: Herdr app not showing $of"; exit 3; }
 
   # pane.split has no folder argument: cd inside the pane, then exec the agent.
+  # --name (pi and claude) sets the terminal title, which the Herdr sidebar shows.
   argv="$(python3 -c 'import sys, json; print(json.dumps(sys.argv[1:]))' \
-    zsh -c 'cd "$1" && shift && exec "$@"' _ "$PWD" "$@" -- "$prompt")"
+    zsh -c 'cd "$1" && shift && exec "$@"' _ "$PWD" "$@" --name "$role" -- "$prompt")"
   read -r new_pane t <<<"$(herdr-app do pane.split "{\"direction\":\"$place\",\"pane\":\"$pane\",\"argv\":$argv}" \
     | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
   hc label "$t" "hc-agent.role=$role" >/dev/null
