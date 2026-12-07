@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Grid layout for hc-agent panes in the caller's Herdr tab ($HC_TERMINAL_ID).
+
+  hc-grid slot   print "<terminal> <right|down>": where to split the next agent pane
+  hc-grid fit    after the split: regrid to ceil(sqrt(n)) columns and even out sizes
+
+Panes fill row-major, caller top-left, agents oldest first: 2 panes side by side,
+2x2 at 4, 3 columns at 5-9, 4 at 10-16. Splits only halve a pane, so a new column
+means parking every agent pane and re-adding it (terminal.park/keep, which place
+next to the focused pane). That needs the caller's tab on screen; when it is not,
+fit does nothing and new panes stack in the current columns, so the person's view
+never moves.
+"""
+import json
+import math
+import subprocess
+import sys
+import time
+
+ME = __import__("os").environ["HC_TERMINAL_ID"]
+
+
+def run(*a):
+    return subprocess.run(a, check=True, capture_output=True, text=True).stdout
+
+
+def do(cmd, **args):
+    return json.loads(run("herdr-app", "do", cmd, json.dumps(args)) or "{}")
+
+
+def term(t):
+    return json.loads(run("hc", "get", t, "--json"))
+
+
+def tab_panes(tab):
+    for s in json.loads(run("herdr-app", "ls"))["spaces"]:
+        for t in s["tabs"]:
+            if t["id"] == tab:
+                return {x["terminal"]: x["pane"] for x in t["terminals"] if x.get("pane")}
+    return {}
+
+
+def state():
+    me = term(ME)
+    tab = me["labels"]["herdr.tab"]
+    panes = tab_panes(tab)
+    agents = []
+    for t in panes:
+        d = term(t) if t != ME else None
+        if d and d["state"] == "live" and d["labels"].get("hc-agent.role"):
+            agents.append((d["created_ms"], t))
+    order = [ME] + [t for _, t in sorted(agents)]
+    cols = int(me["labels"].get("hc-agent.cols") or 2)
+    return tab, panes, order, cols
+
+
+def slot():
+    _, _, order, cols = state()
+    i = len(order)  # index of the new pane
+    print(order[i - 1], "right") if i < cols else print(order[i - cols], "down")
+
+
+def size(t):
+    d = term(t)
+    return d["cols"], d["rows"]
+
+
+def even(cells, axis, grow, shrink):
+    """Equalize a chain of panes on one axis. pane.resize drags a pane's border in the
+    given direction: grow pane j by dragging its far border, shrink it by dragging the
+    next pane's near border back. Sizes update about a second later."""
+    k = 0 if axis == "x" else 1
+    per = 8.3 if axis == "x" else 17.0  # px per cell, corrected after each move
+    for _ in range(3):
+        sizes = [size(t)[k] for t in cells]
+        target = sum(sizes) / len(cells)
+        moved_any = False
+        for j in range(len(cells) - 1):
+            have = size(cells[j])[k]
+            d = target - have
+            if abs(d) < 1.5:
+                continue
+            px = round(abs(d) * per)
+            pane, way = (cells[j], grow) if d > 0 else (cells[j + 1], shrink)
+            do("pane.resize", pane=PANES[pane], direction=way, px=px)
+            time.sleep(1)
+            got = abs(size(cells[j])[k] - have)
+            if got:
+                per = px / got
+            moved_any = True
+        if not moved_any:
+            return
+
+
+def fit():
+    global PANES
+    tab, panes, order, cols = state()
+    status = json.loads(run("herdr-app", "status"))
+    if status.get("tab") != tab:
+        return  # hidden tab: leave the stacked layout, never steal the view
+    n = len(order)
+    want = max(2, math.ceil(math.sqrt(n)))
+    grid = [order[i:i + want] for i in range(0, n, want)]
+    focus = status.get("focused_pane")
+    focus_t = next((t for t, p in panes.items() if p == focus), None)
+    if want != cols:
+        for t in order[1:]:
+            do("terminal.park", terminal=t)
+        time.sleep(0.3)
+        panes = {ME: panes[ME]}
+        for r, row in enumerate(grid):
+            for c, t in enumerate(row):
+                if t == ME:
+                    continue
+                of = grid[r][c - 1] if r == 0 else grid[r - 1][c]
+                do("pane.focus", pane=panes[of])
+                panes[t] = do("terminal.keep", terminal=t, place="right" if r == 0 else "down")["pane"]
+        run("hc", "label", ME, f"hc-agent.cols={want}")
+        time.sleep(1)
+    PANES = tab_panes(tab)
+    even(grid[0], "x", "right", "left")
+    for c in range(want):
+        even([row[c] for row in grid if c < len(row)], "y", "down", "up")
+    if focus_t in PANES:
+        do("pane.focus", pane=PANES[focus_t])
+
+
+PANES = {}
+{"slot": slot, "fit": fit}[sys.argv[1]]()

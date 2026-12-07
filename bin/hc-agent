@@ -5,8 +5,9 @@
 #   hc-agent [--fresh] [--place right|down] [--of <terminal>] <role> <prompt-file> <out-file> -- <agent cmd...>
 #   hc-agent close <role>... | --all
 # --fresh: close this tab's pane for <role> first and start a new one.
-# Layout: a 2x2 grid with the caller top-left: 1st agent right of it, 2nd under it,
-#   3rd under the 1st, more under the newest agent. --of/--place override.
+# Layout (bin/hc-grid): a row-major grid, caller top-left: 2x2 up to 4 panes, 3 columns
+#   at 5-9, 4 at 10-16, sizes evened out. Regrids only while the tab is on screen.
+#   --of/--place override.
 # Exit 3: not inside the Herdr app, or called from inside an hc-agent pane
 #   (HC_AGENT_ROLE set: no nested panes); callers fall back to subagents.
 # HC_AGENT_TIMEOUT: seconds before giving up (default 3600).
@@ -75,16 +76,8 @@ else
   for _ in {1..120}; do mkdir "$lock" 2>/dev/null && break; sleep 0.5; done
   trap 'rmdir "$lock" 2>/dev/null' EXIT
   if [[ -z "$place" && "$of" == "$HC_TERMINAL_ID" ]]; then
-    # Grid by count of this tab's agent panes, oldest first: right of me, under me, under the 1st, then under the newest.
-    agents=($(role_panes | while read -r at ar; do
-      print "$(hc get "$at" --json | python3 -c 'import sys, json; print(json.load(sys.stdin)["created_ms"])') $at"
-    done | sort -n | awk '{ print $2 }'))
-    case ${#agents} in
-      0) place=right ;;
-      1) place=down ;;
-      2) of=${agents[1]} place=down ;;
-      *) of=${agents[-1]} place=down ;;
-    esac
+    # Grid slot from hc-grid: row-major, caller top-left, agents oldest first.
+    read -r of place <<<"$(hc-grid slot)"; grid=1
   fi
   [[ -n "$place" ]] || place=right
   pane="$(herdr-app ls | OF="$of" python3 -c '
@@ -105,6 +98,8 @@ for s in json.load(sys.stdin)["spaces"]:
     | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
   hc label "$t" "hc-agent.role=$role" >/dev/null
   herdr-app do pane.rename "{\"pane\":\"$new_pane\",\"name\":\"$role\"}" >/dev/null 2>&1 || true
+  # Regrid (3 columns at 5 panes, 4 at 10) and even out sizes; only when this tab is on screen.
+  (( ${grid:-0} )) && { hc-grid fit || print -u2 "hc-agent: regrid failed, layout left as split"; }
   rmdir "$lock" 2>/dev/null; trap - EXIT
   print -u2 "hc-agent: $role started as $t, $place of $of"
 fi

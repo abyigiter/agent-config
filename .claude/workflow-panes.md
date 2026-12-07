@@ -19,7 +19,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 - Panes stay open after reporting. A later call with the same role sends the new task into that pane with its context intact.
 - Pass `--fresh` on each role's first call in a run (replaces a pane left from an earlier run) and on every reviewer call (it reviews blind). Fix rounds and my follow-ups after the run reuse the pane.
 - Never close panes yourself. I close them, or ask you to run `hc-agent close <role>` / `hc-agent close --all`.
-- Placement is automatic: 2x2 grid, this pane top-left, 1st agent right, 2nd under this pane, 3rd under the 1st, more under the newest. `--place right|down` and `--of <terminal>` (before the role) override it, e.g. for parallel scouts.
+- Placement is automatic (`hc-grid`): an even grid, this pane top-left, agents row by row oldest first. 2x2 up to 4 panes, 3 columns at 5-9, 4 at 10-16. Adding a column rebuilds the grid only while this tab is on screen; otherwise new panes stack in the current columns. `--place right|down` and `--of <terminal>` (before the role) override it, e.g. for parallel scouts.
 - If an agent goes idle without writing its report, `hc-agent` reminds it once, then exits 1 with its screen: a failure, not a hang.
 
 ## Commands
