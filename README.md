@@ -32,7 +32,7 @@ Symlinks. Not a framework. If you want a platform, you are already lost.
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Every workflow uses it. See [Herdr panes](#herdr-panes). |
 | `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on GLM 5.4 via Pi; planner (Fable or Opus) and reviewer (Opus) stay Claude. `workflow-panes.md` holds the shared pane rules and commands. See [Claude subagents](#claude-subagents). |
-| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3, high) lives in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/fix-pr-reviews`, `/debug`, `/test-gap`, `/rollout-check`, `/code-review` (shells out to `claude`, always `--comment`). |
+| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3, high) lives in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/fix-pr-reviews`, `/debug`, `/test-gap`, `/rollout-check`, `/cr` (shells out to `claude`, always `--comment`). |
 | `pi/extensions/*.ts` | Small local Pi extensions, linked into `~/.pi/agent/extensions/`. `fleet-hotkey.ts`: `ctrl+shift+a` opens `/subagents-fleet`. |
 | `pi/themes/` | Soft Catppuccin-Macchiato palette for the Pi TUI (`macchiato`, active by default). |
 
@@ -210,7 +210,7 @@ Sources: debug ([Claude Code](.claude/commands/debug.md) · [Pi](pi/prompts/debu
 
 ## Herdr panes
 
-Inside the [Herdr](https://herdr.dev) desktop app (`HC_TERMINAL_ID` is set), every workflow (including `/cr` and Pi's `/code-review`) runs each role as a live pane in the current tab through `bin/hc-agent`, instead of as a hidden subagent. You can watch every role work and type into its pane to steer it. Outside Herdr, it falls back to subagents. The rules and per-platform commands live in one file, [`.claude/workflow-panes.md`](.claude/workflow-panes.md), which every workflow reads.
+Inside the [Herdr](https://herdr.dev) desktop app (`HC_TERMINAL_ID` is set), every workflow (including `/cr`) runs each role as a live pane in the current tab through `bin/hc-agent`, instead of as a hidden subagent. You can watch every role work and type into its pane to steer it. Outside Herdr, it falls back to subagents. The rules and per-platform commands live in one file, [`.claude/workflow-panes.md`](.claude/workflow-panes.md), which every workflow reads.
 
 ```text
 ┌────────────┬────────────┐
@@ -252,7 +252,7 @@ Chains:
 ```
 /implement add input validation to the signup handler      # scout -> planner -> worker -> reviewer, fix loop (Herdr panes when inside Herdr)
 /scout-and-plan migrate auth to OAuth                       # scout -> planner, no edits
-/code-review high 42                                       # Claude built-in review via claude CLI; always posts inline comments
+/cr high 42                                                # Claude built-in review via claude CLI; always posts inline comments
 /fix-pr-reviews 42 push                                    # scout -> planner -> worker -> main session approves -> commit, push, reply, resolve
 ```
 
