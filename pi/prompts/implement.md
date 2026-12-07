@@ -7,7 +7,7 @@ First, classify the task. Ready means goal, scope, and done-criteria are clear a
 
 **Panes (Herdr).** Read `~/.claude/workflow-panes.md` and follow it (Pi column). Workflow name for file names: `pi-implement`. In panes, run the same chain as the workflow below, role by role, with the same tasks:
 1. `scout`, then `planner` (plan with acceptance criteria), then `worker` (do not commit or push).
-   Planner council: if the task includes `council`, or you classified it as large, ambiguous, cross-cutting or architecture-heavy and I say yes to `Council plan? 3 planners (GLM 5.4, DeepSeek V4 Pro, Kimi K3), about 3x planner cost.`, follow `/council` (`~/.pi/agent/prompts/council.md`) with the task as the question and the scout's output as context; its merged plan is the plan. Without panes, run the council first, then continue from the worker with the workflow below minus its scout and plan steps.
+   Planner council: if the task includes `council`, or you classified it as large, ambiguous, cross-cutting or architecture-heavy and I say yes to `Council plan? 3 planners (GLM 5.4, DeepSeek V4 Pro, Kimi K3.1 Pro), about 3x planner cost.`, follow `/council` (`~/.pi/agent/prompts/council.md`) with the task as the question and the scout's output as context; its merged plan is the plan. Without panes, run the council first, then continue from the worker with the workflow below minus its scout and plan steps.
 2. `reviewer` (`--fresh`, blind): the task and the plan's acceptance criteria only, never the worker's report. It ends with `VERDICT: OK` or `VERDICT: BLOCK`.
 3. On BLOCK, send the full review to `worker` (same pane) to fix, then review again. At most 2 fix/review rounds; still BLOCK after that: stop and ask me.
 

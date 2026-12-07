@@ -1,5 +1,5 @@
 ---
-description: Three blind reviewers on different models (Opus, DeepSeek V4 Pro, Kimi K3) review a PR or diff in parallel panes; the main session merges, dedupes and ranks by agreement.
+description: Three blind reviewers on different models (Opus, DeepSeek V4 Pro, Kimi K3.1 Pro) review a PR or diff in parallel panes; the main session merges, dedupes and ranks by agreement.
 argument-hint: [PR number or URL; default the current diff] [comment]
 ---
 Council review of: $ARGUMENTS

@@ -28,11 +28,11 @@ Symlinks. Not a framework. If you want a platform, you are already lost.
 | `skills/` | How to code, review, debug, and draft Slack |
 | `cursor/rules/` | Cursor rules. ADHD is always on. Wiki schema is globbed to `wiki/**` and `raw/**`. |
 | `opencode/opencode.json` | OpenCode via OpenRouter. GLM 5.3 default, Fable planner, DeepSeek implementer. All OpenRouter models in the picker. ClickHouse, Bruin, Lightdash, Allium, Figma (desktop), Google Drive MCPs. Slack off. |
-| `pi/settings.json` | Pi via OpenRouter. GLM 5.4 at high thinking by default. The model cycle also has GLM 5.3 / 5.3 Flash / 5.3 Flash Nitro, DeepSeek V4 Pro / V4.1 Flash, Kimi K3, Grok 4.7, GPT-6.1 Sol / 6 Luna / 6 Astra, and Claude Fable / Sonnet / Opus / Haiku. Gemini, Muse Spark, and Qwen are out: our OpenRouter ZDR policy rejects them (Qwen has no ZDR endpoint). MCPs stay in a machine-local `~/.pi/agent/mcp.json`, not in the repo. |
+| `pi/settings.json` | Pi via OpenRouter. GLM 5.4 at high thinking by default. The model cycle also has GLM 5.3 / 5.3 Flash / 5.3 Flash Nitro, DeepSeek V4 Pro / V4.1 Flash, Kimi K3.1 Pro, Grok 4.7, GPT-6.1 Sol / 6 Luna / 6 Astra, and Claude Fable / Sonnet / Opus / Haiku. Gemini, Muse Spark, and Qwen are out: our OpenRouter ZDR policy rejects them (Qwen has no ZDR endpoint). MCPs stay in a machine-local `~/.pi/agent/mcp.json`, not in the repo. |
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Every workflow uses it. See [Herdr panes](#herdr-panes). |
 | `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on GLM 5.4 via Pi; planner (Fable or Opus) and reviewer (Opus) stay Claude. `workflow-panes.md` holds the shared pane rules and commands. See [Claude subagents](#claude-subagents). |
-| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3, high) lives in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/council`, `/council-review`, `/verify`, `/fix-pr-reviews`, `/debug`, `/test-gap`, `/rollout-check`, `/cr` (shells out to `claude`, always `--comment`). |
+| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3.1 Pro, high) lives in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/council`, `/council-review`, `/verify`, `/fix-pr-reviews`, `/debug`, `/test-gap`, `/rollout-check`, `/cr` (shells out to `claude`, always `--comment`). |
 | `pi/extensions/*.ts` | Small local Pi extensions, linked into `~/.pi/agent/extensions/`. `fleet-hotkey.ts`: `ctrl+shift+a` opens `/subagents-fleet`. |
 | `pi/themes/` | Soft Catppuccin-Macchiato palette for the Pi TUI (`macchiato`, active by default). |
 
@@ -149,7 +149,7 @@ Flags:
 - `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
 - `verify`: after review, runs `/verify` with the plan's acceptance criteria; failures go back to the worker once. Without it, a UI diff ends with a `/verify` hint.
 
-Models: scout DeepSeek V4.1 Flash, worker GLM 5.4 on both platforms. Planner: Kimi K3 in Pi; in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer: DeepSeek V4 Pro in Pi, Opus 5.5 medium in Claude Code.
+Models: scout DeepSeek V4.1 Flash, worker GLM 5.4 on both platforms. Planner: Kimi K3.1 Pro in Pi; in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer: DeepSeek V4 Pro in Pi, Opus 5.5 medium in Claude Code.
 
 Sources: [Claude Code](.claude/commands/implement.md) · [Pi](pi/prompts/implement.md)
 
@@ -168,7 +168,7 @@ Sources: [Claude Code](.claude/commands/scout-and-plan.md) · [Pi](pi/prompts/sc
 
 ### `/council`
 
-Three blind planners on different models answer the same plan or decision question at the same time, each in its own pane: Fable, DeepSeek V4 Pro and Kimi K3 in Claude Code; GLM 5.4, DeepSeek V4 Pro and Kimi K3 in Pi. They all start from one shared scout context. The main session acts as supervisor, not a vote counter: it states what all three agree on, names each disagreement and picks a side with the reason, and keeps a point only one member raised only after confirming it. Standalone, it returns a decision memo (recommendation, why, plan, risks, rejected options, who said what). Called from `/implement ... council`, it returns one implementation plan with acceptance criteria. Trivial or settled questions get answered directly, without a council.
+Three blind planners on different models answer the same plan or decision question at the same time, each in its own pane: Fable, DeepSeek V4 Pro and Kimi K3.1 Pro in Claude Code; GLM 5.4, DeepSeek V4 Pro and Kimi K3.1 Pro in Pi. They all start from one shared scout context. The main session acts as supervisor, not a vote counter: it states what all three agree on, names each disagreement and picks a side with the reason, and keeps a point only one member raised only after confirming it. Standalone, it returns a decision memo (recommendation, why, plan, risks, rejected options, who said what). Called from `/implement ... council`, it returns one implementation plan with acceptance criteria. Trivial or settled questions get answered directly, without a council.
 
 In Pi this replaces the `/council` that `pi-subagents` ships; `pi/settings.json` hides that one with a package filter (`"prompts": ["-prompts/council.md"]`).
 
@@ -176,7 +176,7 @@ Sources: [Claude Code](.claude/commands/council.md) · [Pi](pi/prompts/council.m
 
 ### `/council-review`
 
-Three blind reviewers on different models review a PR or the current diff at the same time, each in its own pane: Opus, DeepSeek V4 Pro and Kimi K3 in Claude Code; GLM 5.4, DeepSeek V4 Pro and Kimi K3 in Pi (no Claude). The main session merges their findings, dedupes them, ranks them by severity and agreement (`3/3`, `2/3`, `1/3`), and keeps a `1/3` finding only after confirming it in the code. With `comment`, it posts one review to the PR in the `/cr` format. Use it on risky PRs; `/cr` stays the default.
+Three blind reviewers on different models review a PR or the current diff at the same time, each in its own pane: Opus, DeepSeek V4 Pro and Kimi K3.1 Pro in Claude Code; GLM 5.4, DeepSeek V4 Pro and Kimi K3.1 Pro in Pi (no Claude). The main session merges their findings, dedupes them, ranks them by severity and agreement (`3/3`, `2/3`, `1/3`), and keeps a `1/3` finding only after confirming it in the code. With `comment`, it posts one review to the PR in the `/cr` format. Use it on risky PRs; `/cr` stays the default.
 
 ```mermaid
 flowchart LR
@@ -275,7 +275,7 @@ Chain diagrams: [Subagent workflows](#subagent-workflows).
 | Agent | Model | Defined in |
 |---|---|---|
 | `scout` | DeepSeek V4.1 Flash (max thinking) | `pi-subagents` builtin, model override in `pi/settings.json` |
-| `planner` | Kimi K3 (high) | `pi/agents/planner.md` (read-only tools) |
+| `planner` | Kimi K3.1 Pro (high) | `pi/agents/planner.md` (read-only tools) |
 | `reviewer` | DeepSeek V4 Pro (high) | builtin + override |
 | `worker` | GLM 5.4 (high) | builtin + override |
 

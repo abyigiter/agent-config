@@ -27,7 +27,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 | Role | Claude Code | Pi |
 |---|---|---|
 | scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/scout.md)"` | same |
-| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `pi --provider openrouter --model moonshotai/kimi-k3 --thinking high --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.pi/agent/agents/planner.md)"` |
+| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.pi/agent/agents/planner.md)"` |
 | worker | `pi --provider openrouter --model z-ai/glm-5.4` | same |
 | reviewer | `claude --model opus --effort <medium\|high> --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` |
 | cr | `claude --permission-mode auto` | same |
@@ -43,7 +43,7 @@ A council runs 3 members of one role (`planner` or `reviewer`) on different mode
 |---|---|---|
 | 1 | `opus`: the Claude command for the role above (planner: `--model fable`) | `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` |
 | 2 | `deepseek`: `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
-| 3 | `kimi`: `pi --provider openrouter --model moonshotai/kimi-k3 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
+| 3 | `kimi`: `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
 
 Role prompt: `~/.claude/agents/reviewer.md` for reviewers, `~/.claude/agents/planner.md` (Claude Code) or `~/.pi/agent/agents/planner.md` (Pi) for planners. Pi has no Claude member, on purpose.
 
