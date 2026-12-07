@@ -62,6 +62,7 @@ Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framew
 | Skill | Use |
 |---|---|
 | `less-code` | Climb the ladder. YAGNI. Reuse. Then the smallest diff. |
+| `lean-tests` | Fewest tests that catch a break. Only behavior the code clearly defines, one case per branch, nothing for getters or framework code. |
 | `development` | One story, one PR. No "follow-up". Make, not vibes. |
 | `go` | `err`, `new(value)`, one `TestX`. Project skills still win. |
 | `react` | No `any`. Existing UI. Typecheck is not the screen working. |

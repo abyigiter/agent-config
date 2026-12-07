@@ -42,7 +42,7 @@ If he did not say "backend only" or "UI only":
 - Migration when persistence changes
 - Handler / data layer
 - UI if the change is user-facing
-- Focused tests for new logic
+- Focused tests for new logic, per `lean-tests` (few cases, only clearly defined behavior)
 
 Do not ship an API with no UI for a user-facing change. Do not ship UI against a missing field.
 

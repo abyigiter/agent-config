@@ -50,6 +50,7 @@ skills=(
   handoff
   adhd-output
   implement-feature
+  lean-tests
   less-code
   message
   performance

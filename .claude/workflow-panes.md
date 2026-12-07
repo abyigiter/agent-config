@@ -44,6 +44,8 @@ The worker (and `worker-glm`) runs only the checks for what it changed, and says
 - Never: the full test suite, repo-wide lint or type-check, `make test` / `make lint` / `make check` at the root, all-package builds, docker, e2e or browser suites. CI runs those.
 - If no targeted test exists for a change, say so in the report instead of running a broad one.
 
+Tests the worker writes follow the `lean-tests` skill (`~/.agents/skills/lean-tests/SKILL.md`): only behavior the code clearly defines, one case per branch, nothing for trivial code.
+
 Put this rule in every worker task, word for word: `Run only the tests for the code you changed (narrowest package/file/test name) and the formatter on changed files. Do not run the full suite, repo-wide lint or type-check, or root make targets; CI does that. Report which checks you ran.`
 
 ## Council (parallel panes)

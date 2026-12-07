@@ -55,10 +55,6 @@ A report names a symptom. Grep every caller of the function you touch. Fix the s
 - Hardware / platform calibration (clocks drift, sensors read off)
 - Anything he explicitly asked for
 
-## One check
+## Tests
 
-Non-trivial logic leaves **one** runnable check: the smallest thing that fails if the logic breaks.
-
-Use the repo's existing harness (`make test`, testify, Vitest). Do not add a test framework or fixture pile.
-
-Trivial one-liners need no test.
+Follow `lean-tests`: only behavior the code clearly defines, one case per real branch, nothing for trivial code. Use the repo's existing harness (testify, Vitest). Do not add a test framework or fixture pile.
