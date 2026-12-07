@@ -88,8 +88,8 @@ if [[ -d "$HOME/wiki" ]]; then
 fi
 
 # Plugin cache re-applies on update. Re-run install after a GitLab/Granola plugin bump.
-for f in "$HOME/.cursor/plugins/cache/cursor-public/gitlab/"*/rules/gitlab-workflow.mdc \
-         "$HOME/.cursor/plugins/cache/cursor-public/granola/"*/rules/check-meeting-context.mdc; do
+for f in "$HOME/.cursor/plugins/cache/cursor-public/gitlab/"*/rules/gitlab-workflow.mdc(N) \
+         "$HOME/.cursor/plugins/cache/cursor-public/granola/"*/rules/check-meeting-context.mdc(N); do
   [[ -f "$f" ]] || continue
   perl -i -pe 's/^alwaysApply: true$/alwaysApply: false/' "$f"
 done
