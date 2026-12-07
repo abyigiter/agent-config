@@ -27,6 +27,7 @@ ln -sfn "$repo_dir/bin/hc-agent" "$HOME/.local/bin/hc-agent"
 mkdir -p "$HOME/.claude/agents" "$HOME/.claude/commands"
 ln -sfn "$repo_dir/.claude/agents/"*.md "$HOME/.claude/agents/"
 ln -sfn "$repo_dir/.claude/commands/"*.md "$HOME/.claude/commands/"
+ln -sfn "$repo_dir/.claude/workflow-panes.md" "$HOME/.claude/workflow-panes.md"
 
 link_skill() {
   local src="$1"

@@ -7,11 +7,13 @@
 # --fresh: close this tab's pane for <role> first and start a new one.
 # Layout: a 2x2 grid with the caller top-left: 1st agent right of it, 2nd under it,
 #   3rd under the 1st, more under the newest agent. --of/--place override.
-# Exit 3: not inside the Herdr app; callers fall back to subagents.
+# Exit 3: not inside the Herdr app, or called from inside an hc-agent pane
+#   (HC_AGENT_ROLE set: no nested panes); callers fall back to subagents.
 # HC_AGENT_TIMEOUT: seconds before giving up (default 3600).
 set -euo pipefail
 
 [[ -n "${HC_TERMINAL_ID:-}" ]] || { print -u2 "hc-agent: not in Herdr"; exit 3; }
+[[ -z "${HC_AGENT_ROLE:-}" ]] || { print -u2 "hc-agent: inside the $HC_AGENT_ROLE pane, no nested panes"; exit 3; }
 
 label() { hc get "$1" --json | K="$2" python3 -c 'import os, sys, json; d = json.load(sys.stdin); print(d["labels"].get(os.environ["K"], "") if d["state"] == "live" else "")'; }
 
@@ -91,9 +93,10 @@ for s in json.load(sys.stdin)["spaces"]:
   [[ -n "$pane" ]] || { print -u2 "hc-agent: Herdr app not showing $of"; exit 3; }
 
   # pane.split has no folder argument: cd inside the pane, then exec the agent.
+  # HC_AGENT_ROLE marks the pane so workflows run inside it don't open more panes.
   # --name (pi and claude) sets the terminal title, which the Herdr sidebar shows.
   argv="$(python3 -c 'import sys, json; print(json.dumps(sys.argv[1:]))' \
-    zsh -c 'cd "$1" && shift && exec "$@"' _ "$PWD" "$@" --name "$role" -- "$prompt")"
+    zsh -c 'cd "$1" && export HC_AGENT_ROLE="$2" && shift 2 && exec "$@"' _ "$PWD" "$role" "$@" --name "$role" -- "$prompt")"
   read -r new_pane t <<<"$(herdr-app do pane.split "{\"direction\":\"$place\",\"pane\":\"$pane\",\"argv\":$argv}" \
     | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
   hc label "$t" "hc-agent.role=$role" >/dev/null

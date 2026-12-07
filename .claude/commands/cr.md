@@ -2,6 +2,8 @@
 description: Wraps the built-in /code-review and always posts inline PR comments (adds --comment). Named cr so it does not shadow code-review.
 argument-hint: [level] [PR number, branch, or path]
 ---
+**Pane (Herdr).** If `HC_TERMINAL_ID` is set and `HC_AGENT_ROLE` is not, run the review as a live pane instead, per `~/.claude/workflow-panes.md` (role `cr`, `--fresh`, command `claude --permission-mode auto`, workflow name `cr`). The pane's task is exactly: `Run /cr $ARGUMENTS and follow it fully, including its verification step. Your report: the review URL, the finding counts per section, and the verification result.` Return that report and stop; do not run the steps below yourself. If `hc-agent` exits 3, continue below.
+
 Call the Skill tool with skill `code-review`. Set `args` to `$ARGUMENTS --comment` followed by a newline and the ENTIRE posting rules block below, copied verbatim. The skill runs in a forked agent that cannot see this file, so rules left out of `args` are never followed. Do nothing else first.
 
 After the agent finishes, verify with `gh api repos/{owner}/{repo}/pulls/{pr}/reviews`: exactly ONE new review by the user, with a non-empty body. If there are several or the body is empty, say so plainly and offer the delete-and-repost fix. Never report success without this check.
