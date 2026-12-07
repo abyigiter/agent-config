@@ -31,8 +31,25 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 | worker | `pi --provider openrouter --model z-ai/glm-5.4` | same |
 | reviewer | `claude --model opus --effort <medium\|high> --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` |
 | cr | `claude --permission-mode auto` | same |
+| verifier | `pi --provider openrouter --model z-ai/glm-5.4` (loads the `ego-browser` skill itself) | same |
 
 Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
+
+## Council (parallel panes)
+
+A council runs 3 members of one role (`planner` or `reviewer`) on different models, in parallel, each blind to the others. Role names: `<role>-<member>`, e.g. `reviewer-opus`.
+
+| Member | Claude Code | Pi |
+|---|---|---|
+| 1 | `opus`: the Claude command for the role above (planner: `--model fable`) | `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` |
+| 2 | `deepseek`: `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
+| 3 | `kimi`: `pi --provider openrouter --model moonshotai/kimi-k3 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
+
+Role prompt: `~/.claude/agents/reviewer.md` for reviewers, `~/.claude/agents/planner.md` (Claude Code) or `~/.pi/agent/agents/planner.md` (Pi) for planners. Pi has no Claude member, on purpose.
+
+Run all 3 from ONE bash call, `--fresh` each, so they work at the same time: `hc-agent --fresh <role>-<m1> <prompt> <out1> -- <cmd1> >/dev/null & p1=$!; ` (same for 2 and 3), then `for p in $p1 $p2 $p3; do wait $p; echo "exit $?"; done`. Every member gets the same prompt file. In Claude Code use `run_in_background` and wait for it; then read the 3 out files. `hc-agent` serializes pane placement, so the grid stays tidy. A member that fails or times out is reported and the council goes on with the others; fewer than 2 reports is a failure.
+
+Merge (you, the main session): dedupe, mark each point with how many members raised it (`3/3`, `2/3`, `1/3`), keep 1/3 points only when you can confirm them in the code, and say which member caught what. Without panes: Claude Code runs the 3 members with `-p "<task>"` appended (opus member: Agent tool) in parallel; Pi runs them as a parallel `subagent` call with the same models.
 
 ## Fallback (no panes)
 

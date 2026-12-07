@@ -70,6 +70,10 @@ if [[ -n "$t" ]]; then
   hc send "$t" "$prompt" >/dev/null
   print -u2 "hc-agent: $role reused ($t)"
 else
+  # Parallel callers (council) would count the same panes and split the same spot: serialize placement per tab.
+  lock="${TMPDIR:-/tmp}/hc-agent-$HC_TERMINAL_ID.lock"
+  for _ in {1..120}; do mkdir "$lock" 2>/dev/null && break; sleep 0.5; done
+  trap 'rmdir "$lock" 2>/dev/null' EXIT
   if [[ -z "$place" && "$of" == "$HC_TERMINAL_ID" ]]; then
     # Grid by count of this tab's agent panes, oldest first: right of me, under me, under the 1st, then under the newest.
     agents=($(role_panes | while read -r at ar; do
@@ -101,6 +105,7 @@ for s in json.load(sys.stdin)["spaces"]:
     | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
   hc label "$t" "hc-agent.role=$role" >/dev/null
   herdr-app do pane.rename "{\"pane\":\"$new_pane\",\"name\":\"$role\"}" >/dev/null 2>&1 || true
+  rmdir "$lock" 2>/dev/null; trap - EXIT
   print -u2 "hc-agent: $role started as $t, $place of $of"
 fi
 print -u2 "hc-agent: steer it in its pane or with hc attach $t; close with hc-agent close $role"
