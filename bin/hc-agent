@@ -1,0 +1,105 @@
+#!/usr/bin/env zsh
+# Run an agent role as a live pane in the caller's Herdr tab and block until it
+# writes its report, then print the report. The pane stays open: the next call
+# with the same role sends the new task into that pane, keeping its context.
+#   hc-agent [--fresh] [--place right|down] [--of <terminal>] <role> <prompt-file> <out-file> -- <agent cmd...>
+#   hc-agent close <role>... | --all
+# --fresh: close this tab's pane for <role> first and start a new one.
+# --of: terminal whose pane gets split (default: the caller). --place default:
+#   right when that tab has one pane, else down (2nd pane right, 3rd under the caller).
+# Exit 3: not inside the Herdr app; callers fall back to subagents.
+# HC_AGENT_TIMEOUT: seconds before giving up (default 3600).
+set -euo pipefail
+
+[[ -n "${HC_TERMINAL_ID:-}" ]] || { print -u2 "hc-agent: not in Herdr"; exit 3; }
+
+label() { hc get "$1" --json | K="$2" python3 -c 'import os, sys, json; d = json.load(sys.stdin); print(d["labels"].get(os.environ["K"], "") if d["state"] == "live" else "")'; }
+
+# "<terminal> <role>" for every live hc-agent pane in the caller's tab.
+role_panes() {
+  local tab="$(label "$HC_TERMINAL_ID" herdr.tab)" t
+  for t in $(herdr-app ls | TAB="$tab" python3 -c '
+import os, sys, json
+for s in json.load(sys.stdin)["spaces"]:
+    for t in s["tabs"]:
+        if t["id"] == os.environ["TAB"]:
+            print("\n".join(x["terminal"] for x in t["terminals"] if x.get("pane")))'); do
+    local r="$(label "$t" hc-agent.role)"
+    [[ -n "$r" ]] && print "$t $r"
+  done
+  true
+}
+
+close_role() { role_panes | while read -r t r; do [[ "$1" == --all || "$r" == "$1" ]] && hc kill "$t" >/dev/null 2>&1; done; true; }
+
+if [[ "${1:-}" == close ]]; then
+  shift; (( $# )) || { print -u2 "usage: hc-agent close <role>... | --all"; exit 2; }
+  for r in "$@"; do close_role "$r"; done
+  exit 0
+fi
+
+fresh=0 place="" of="$HC_TERMINAL_ID"
+while [[ "${1:-}" == --* && "$1" != "--" ]]; do
+  case "$1" in
+    --fresh) fresh=1; shift ;;
+    --place) place="$2"; shift 2 ;;
+    --of) of="$2"; shift 2 ;;
+    *) print -u2 "hc-agent: unknown flag $1"; exit 2 ;;
+  esac
+done
+(( $# >= 5 )) && [[ "$4" == "--" ]] || { print -u2 "usage: hc-agent [--fresh] [--place right|down] [--of <t>] <role> <prompt-file> <out-file> -- <cmd...>"; exit 2; }
+role="$1" prompt_file="$2" out="${3:A}"; shift 4
+[[ "$role" =~ '^[a-z][a-z0-9_-]{0,31}$' ]] || { print -u2 "hc-agent: role is lowercase letters, digits, - and _"; exit 2; }
+[[ -z "$place" || "$place" == (right|down) ]] || { print -u2 "hc-agent: --place is right or down"; exit 2; }
+[[ -f "$prompt_file" ]] || { print -u2 "hc-agent: no prompt file $prompt_file"; exit 2; }
+herdr-app ls >/dev/null 2>&1 || { print -u2 "hc-agent: Herdr app not running"; exit 3; }
+
+prompt="$(<"$prompt_file")
+
+When you are done, write your complete final report to $out (overwrite it). The operator reads only that file, not this chat."
+rm -f "$out"
+
+(( fresh )) && close_role "$role"
+t="$(role_panes | awk -v r="$role" '$2 == r { print $1; exit }')"
+
+if [[ -n "$t" ]]; then
+  # Reuse: let it finish whatever it is doing, then hand it the next task.
+  hc wait "$t" --timeout "${HC_AGENT_TIMEOUT:-3600}" >/dev/null 2>&1 || true
+  hc send "$t" "$prompt" >/dev/null
+  print -u2 "hc-agent: $role reused ($t)"
+else
+  read -r pane count <<<"$(herdr-app ls | OF="$of" python3 -c '
+import os, sys, json
+for s in json.load(sys.stdin)["spaces"]:
+    for t in s["tabs"]:
+        panes = [x["pane"] for x in t["terminals"] if x.get("pane")]
+        for x in t["terminals"]:
+            if x["terminal"] == os.environ["OF"] and x.get("pane"):
+                print(x["pane"], len(panes)); sys.exit()
+')" || true
+  [[ -n "${pane:-}" ]] || { print -u2 "hc-agent: Herdr app not showing $of"; exit 3; }
+  [[ -n "$place" ]] || { (( count > 1 )) && place=down || place=right; }
+
+  # pane.split has no folder argument: cd inside the pane, then exec the agent.
+  argv="$(python3 -c 'import sys, json; print(json.dumps(sys.argv[1:]))' \
+    zsh -c 'cd "$1" && shift && exec "$@"' _ "$PWD" "$@" "$prompt")"
+  read -r new_pane t <<<"$(herdr-app do pane.split "{\"direction\":\"$place\",\"pane\":\"$pane\",\"argv\":$argv}" \
+    | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
+  hc label "$t" "hc-agent.role=$role" >/dev/null
+  herdr-app do pane.rename "{\"pane\":\"$new_pane\",\"name\":\"$role\"}" >/dev/null 2>&1 || true
+  print -u2 "hc-agent: $role started as $t, $place of $of"
+fi
+print -u2 "hc-agent: steer it in its pane or with hc attach $t; close with hc-agent close $role"
+
+deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} ))
+until [[ -s "$out" ]]; do
+  if [[ "$(hc get "$t" --json | python3 -c 'import sys, json; print(json.load(sys.stdin)["state"])')" != live ]]; then
+    print -u2 "hc-agent: $t exited before writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
+  fi
+  (( SECONDS < deadline )) || { print -u2 "hc-agent: timeout, $t left running"; exit 124; }
+  sleep 5
+done
+
+# Let it finish the turn that wrote the file so the next send lands on an idle prompt.
+hc wait "$t" --timeout 60 >/dev/null 2>&1 || true
+cat "$out"
