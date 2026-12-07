@@ -11,12 +11,24 @@ This is the stuff I install on a new machine so the agent stops:
 
 It is allowed to write less code than it wanted to. That is the whole product.
 
+## New machine
+
 ```bash
-git clone git@github.com:abyigiter/agent-config.git ~/agent-config
-~/agent-config/install.sh
+git clone https://github.com/abyigiter/agent-config.git ~/agent-config
+~/agent-config/setup.sh
 ```
 
-Symlinks. Not a framework. If you want a platform, you are already lost.
+`setup.sh` installs what's missing and skips what's there, so re-running is safe:
+
+1. Xcode command line tools, Homebrew, `gh`, `node`, `jq`.
+2. Claude Code, Pi, and the Herdr app (which brings `hc`), each with its official installer.
+3. `~/.local/bin` on your PATH, then `install.sh` to link this repo's config.
+4. Asks for your OpenRouter key (hidden input, or `OPENROUTER_API_KEY=... ./setup.sh`) and saves it to `~/.pi/agent/auth.json`, mode 600. Pi and every agent pane use it.
+5. Runs `claude auth login` and `gh auth login` if you're not logged in, then checks that Pi answers through OpenRouter.
+
+Left by hand: [ego lite](https://lite.ego.app/) for `/verify` (its onboarding adds `ego-browser`), and machine-local MCP config. `./setup.sh --check` prints what's installed and logged in, changing nothing.
+
+Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framework. If you want a platform, you are already lost.
 
 ## What lives here
 
