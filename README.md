@@ -32,7 +32,7 @@ Symlinks. Not a framework. If you want a platform, you are already lost.
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Used by `/implement`. See [Herdr panes](#herdr-panes). |
 | `.claude/agents/`, `.claude/commands/` | Claude Code subagents `scout` (Haiku 5.5), `planner` (Fable 5.2 default, `/implement` picks Fable or Opus per task), `reviewer` (Opus 5.5, high effort), `worker` + `pr-fixer` (Sonnet 5.5), and the chain commands. `/implement` runs scout on DeepSeek V4.1 Flash and worker on GLM 5.4, both via Pi. See [Claude subagents](#claude-subagents). |
-| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3, high) and `pr-fixer` (GLM 5.4, high) live in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/implement-and-review`, `/fix-pr`, `/debug`, `/test-gap`, `/rollout-check`, `/code-review` (shells out to `claude`, always `--comment`). |
+| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3, high) and `pr-fixer` (GLM 5.4, high) live in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/implement-and-review`, `/fix-pr`, `/fix-pr-reviews`, `/debug`, `/test-gap`, `/rollout-check`, `/code-review` (shells out to `claude`, always `--comment`). |
 | `pi/extensions/*.ts` | Small local Pi extensions, linked into `~/.pi/agent/extensions/`. `fleet-hotkey.ts`: `ctrl+shift+a` opens `/subagents-fleet`. |
 | `pi/themes/` | Soft Catppuccin-Macchiato palette for the Pi TUI (`macchiato`, active by default). |
 
@@ -188,6 +188,24 @@ flowchart TB
 
 Sources: [Claude Code](.claude/commands/implement-and-review.md) · [Pi](pi/prompts/implement-and-review.md)
 
+### `/fix-pr-reviews`
+
+Both platforms. Scout collects every review comment and thread, planner triages each into fix / add-test / stale / answer / disagree / ask with a draft reply, worker (GLM 5.4) makes the fixes. In Herdr all three run as panes. The main session then reads the full diff and approves each item, sending the worker back (same pane) at most twice. Only approved changes are committed. Push happens with `push` in the arguments, otherwise after you say `push`. After the push: fixed and stale threads get a `Fixed in <sha>` reply and are resolved; answer and disagree threads get a reply and stay open for the reviewer.
+
+```mermaid
+flowchart LR
+    S["scout<br/>comments + thread ids"] --> P["planner<br/>checklist + draft replies"]
+    P --> A{"ask items?"}
+    A -- "you decide" --> W
+    A -- none --> W["worker<br/>fixes, scoped checks"]
+    W --> G{"main session<br/>approves diff"}
+    G -- "item wrong (max 2x)" --> W
+    G -- approved --> C["follow-up commit"]
+    C --> U(["push, reply, resolve"])
+```
+
+Sources: [Claude Code](.claude/commands/fix-pr-reviews.md) · [Pi](pi/prompts/fix-pr-reviews.md)
+
 ### `/fix-pr`
 
 You describe a fix for your own PR; `pr-fixer` (Sonnet 5.5 in Claude Code, GLM 5.4 in Pi) makes it on the checked-out PR head. The main session then makes a new follow-up commit (never an amend). It pushes only if you pass `push`. Review comments are not read: that is `/fix-pr-reviews`.
@@ -275,7 +293,7 @@ Chains:
 /scout-and-plan migrate auth to OAuth                       # scout -> planner, no edits
 /implement-and-review add retry to the webhook client      # worker -> reviewer -> worker
 /code-review high 42                                       # Claude built-in review via claude CLI; always posts inline comments
-/fix-pr-reviews 42 commit                                  # scout -> planner -> worker; replies on disagree threads, commit/push only if asked
+/fix-pr-reviews 42 push                                    # scout -> planner -> worker -> main session approves -> commit, push, reply, resolve
 /fix-pr 42 handle nil wallet in transfer push              # pr-fixer edits, main session commits; push only if asked
 ```
 
@@ -317,7 +335,7 @@ The same five roles and chains as Pi, for Claude Code. Chain diagrams: [Subagent
 /implement add input validation to the signup handler    # scout -> planner -> worker -> reviewer (Herdr panes when inside Herdr)
 /implement-and-review add retry to the webhook client    # worker -> reviewer -> worker (fix pass only if needed)
 /cr high 42                                               # built-in /code-review + --comment (named cr to avoid shadowing it)
-/fix-pr-reviews 42 commit                                # scout -> planner -> worker; replies on disagree threads, commit/push only if asked
+/fix-pr-reviews 42 push                                  # scout -> planner -> worker -> main session approves -> commit, push, reply, resolve
 /fix-pr 42 handle nil wallet in transfer push            # pr-fixer edits, main session commits; push only if asked
 /debug 502 on POST /transfers after deploy             # scout -> planner (ranked hypotheses) -> worker (check, then fix)
 /test-gap                                                # reviewer finds untested changes -> worker writes tests only
