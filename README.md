@@ -32,7 +32,7 @@ Symlinks. Not a framework. If you want a platform, you are already lost.
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Every workflow uses it. See [Herdr panes](#herdr-panes). |
 | `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on GLM 5.4 via Pi; planner (Fable or Opus) and reviewer (Opus) stay Claude. `workflow-panes.md` holds the shared pane rules and commands. See [Claude subagents](#claude-subagents). |
-| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3, high) lives in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/council-review`, `/verify`, `/fix-pr-reviews`, `/debug`, `/test-gap`, `/rollout-check`, `/cr` (shells out to `claude`, always `--comment`). |
+| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3, high) lives in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/council`, `/council-review`, `/verify`, `/fix-pr-reviews`, `/debug`, `/test-gap`, `/rollout-check`, `/cr` (shells out to `claude`, always `--comment`). |
 | `pi/extensions/*.ts` | Small local Pi extensions, linked into `~/.pi/agent/extensions/`. `fleet-hotkey.ts`: `ctrl+shift+a` opens `/subagents-fleet`. |
 | `pi/themes/` | Soft Catppuccin-Macchiato palette for the Pi TUI (`macchiato`, active by default). |
 
@@ -146,7 +146,7 @@ Before the planner, the session classifies the task. Clear goal, scope, and done
 On BLOCK (bugs, design issues, or an unmet criterion) the worker fixes in the same pane and a fresh reviewer looks again, at most 2 rounds, then it stops and asks you. This replaced `/implement-and-review`.
 
 Flags:
-- `council`: three planners on different models work in parallel panes and the main session merges their plans. Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
+- `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
 - `verify`: after review, runs `/verify` with the plan's acceptance criteria; failures go back to the worker once. Without it, a UI diff ends with a `/verify` hint.
 
 Models: scout DeepSeek V4.1 Flash, worker GLM 5.4 on both platforms. Planner: Kimi K3 in Pi; in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer: DeepSeek V4 Pro in Pi, Opus 5.5 medium in Claude Code.
@@ -166,9 +166,17 @@ No edits: both stages are read-only, and no worker runs.
 
 Sources: [Claude Code](.claude/commands/scout-and-plan.md) · [Pi](pi/prompts/scout-and-plan.md)
 
+### `/council`
+
+Three blind planners on different models answer the same plan or decision question at the same time, each in its own pane: Fable, DeepSeek V4 Pro and Kimi K3 in Claude Code; GLM 5.4, DeepSeek V4 Pro and Kimi K3 in Pi. They all start from one shared scout context. The main session acts as supervisor, not a vote counter: it states what all three agree on, names each disagreement and picks a side with the reason, and keeps a point only one member raised only after confirming it. Standalone, it returns a decision memo (recommendation, why, plan, risks, rejected options, who said what). Called from `/implement ... council`, it returns one implementation plan with acceptance criteria. Trivial or settled questions get answered directly, without a council.
+
+In Pi this replaces the `/council` that `pi-subagents` ships; `pi/settings.json` hides that one with a package filter (`"prompts": ["-prompts/council.md"]`).
+
+Sources: [Claude Code](.claude/commands/council.md) · [Pi](pi/prompts/council.md)
+
 ### `/council-review`
 
-Three blind reviewers on different models review a PR or the current diff at the same time, each in its own pane: Opus, DeepSeek V4 Pro and Kimi K3 in Claude Code; GLM 5.4, DeepSeek V4 Pro and Kimi K3 in Pi (no Claude). The main session merges their findings, dedupes them, ranks them by severity and agreement (`3/3`, `2/3`, `1/3`), and keeps a `1/3` finding only after confirming it in the code. With `comment`, it posts one review to the PR in the `/cr` format. Use it on risky PRs; `/cr` stays the default. Named `-review` because `pi-subagents` already ships a `/council` (a decision memo).
+Three blind reviewers on different models review a PR or the current diff at the same time, each in its own pane: Opus, DeepSeek V4 Pro and Kimi K3 in Claude Code; GLM 5.4, DeepSeek V4 Pro and Kimi K3 in Pi (no Claude). The main session merges their findings, dedupes them, ranks them by severity and agreement (`3/3`, `2/3`, `1/3`), and keeps a `1/3` finding only after confirming it in the code. With `comment`, it posts one review to the PR in the `/cr` format. Use it on risky PRs; `/cr` stays the default.
 
 ```mermaid
 flowchart LR
@@ -278,6 +286,7 @@ Chains:
 ```
 /implement add input validation to the signup handler      # scout -> planner -> worker -> reviewer, fix loop (Herdr panes when inside Herdr)
 /scout-and-plan migrate auth to OAuth                       # scout -> planner, no edits
+/council should webhooks retry in the worker or the queue? # 3 planners in parallel panes, merged into one decision memo
 /council-review 42 comment                                 # 3 blind reviewers in parallel panes, merged into one PR review
 /verify signup form shows the new error state            # verifier pane checks it in ego-browser, screenshots + PASS/FAIL
 /cr high 42                                                # Claude built-in review via claude CLI; always posts inline comments
@@ -319,6 +328,7 @@ The same four roles and chains as Pi, for Claude Code. Panes in Herdr; outside i
 ```
 /scout-and-plan migrate auth to OAuth                     # scout -> planner, no edits
 /implement add input validation to the signup handler    # scout -> planner -> worker -> reviewer, fix loop (Herdr panes when inside Herdr)
+/council should webhooks retry in the worker or the queue? # 3 planners in parallel panes, merged into one decision memo
 /council-review 42 comment                               # 3 blind reviewers in parallel panes, merged into one PR review
 /verify signup form shows the new error state           # verifier pane checks it in ego-browser, screenshots + PASS/FAIL
 /cr high 42                                               # built-in /code-review + --comment (named cr to avoid shadowing it)

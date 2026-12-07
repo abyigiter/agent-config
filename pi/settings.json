@@ -35,7 +35,12 @@
     "npm:cc-safety-net",
     "npm:@plannotator/pi-extension",
     "git:github.com/abyigiter/claude-usage-bar",
-    "npm:pi-subagents"
+    {
+      "source": "npm:pi-subagents",
+      "prompts": [
+        "-prompts/council.md"
+      ]
+    }
   ],
   "subagents": {
     "agentOverrides": {
