@@ -1,5 +1,5 @@
 ---
-description: Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (GLM 5.4) runs the checks and fixes the confirmed cause
+description: Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (DeepSeek Flash Nitro) runs the checks and fixes the confirmed cause
 ---
 Follow `~/.claude/commands/debug.md` exactly, reading `$ARGUMENTS` there as: $@
 

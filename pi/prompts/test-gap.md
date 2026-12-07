@@ -1,5 +1,5 @@
 ---
-description: Reviewer (DeepSeek V4 Pro) finds changed code with no tests, worker (GLM 5.4) writes them. Tests only, no production edits
+description: Reviewer (DeepSeek V4 Pro) finds changed code with no tests, worker (DeepSeek Flash Nitro) writes them. Tests only, no production edits
 ---
 Follow `~/.claude/commands/test-gap.md` exactly, reading `$ARGUMENTS` there as: $@
 
