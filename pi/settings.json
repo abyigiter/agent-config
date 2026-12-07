@@ -25,14 +25,9 @@
     "x-ai/grok-4.7",
     "deepseek/deepseek-v4-pro-0813",
     "moonshotai/kimi-k3",
-    "qwen/qwen3.8-max-0902",
-    "qwen/qwen3.8-flash",
     "anthropic/claude-sonnet-5.5",
     "anthropic/claude-opus-5.5",
-    "anthropic/claude-haiku-5.5",
-    "meta/muse-spark-1.3",
-    "google/gemini-4-argon",
-    "google/gemini-4-neon"
+    "anthropic/claude-haiku-5.5"
   ],
   "lastChangelogVersion": "1.4.0",
   "packages": [
@@ -45,13 +40,13 @@
   "subagents": {
     "agentOverrides": {
       "scout": {
-        "model": "openrouter/openai/gpt-6-luna"
+        "model": "openrouter/deepseek/deepseek-v4.1-flash"
       },
       "reviewer": {
-        "model": "openrouter/openai/gpt-6.1-sol:high"
+        "model": "openrouter/deepseek/deepseek-v4-pro-0813:high"
       },
       "worker": {
-        "model": "openrouter/z-ai/glm-5.3-flash:nitro:max"
+        "model": "openrouter/z-ai/glm-5.4"
       }
     }
   }

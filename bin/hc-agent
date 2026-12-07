@@ -5,8 +5,8 @@
 #   hc-agent [--fresh] [--place right|down] [--of <terminal>] <role> <prompt-file> <out-file> -- <agent cmd...>
 #   hc-agent close <role>... | --all
 # --fresh: close this tab's pane for <role> first and start a new one.
-# --of: terminal whose pane gets split (default: the caller). --place default:
-#   right when that tab has one pane, else down (2nd pane right, 3rd under the caller).
+# Layout: a 2x2 grid with the caller top-left: 1st agent right of it, 2nd under it,
+#   3rd under the 1st, more under the newest agent. --of/--place override.
 # Exit 3: not inside the Herdr app; callers fall back to subagents.
 # HC_AGENT_TIMEOUT: seconds before giving up (default 3600).
 set -euo pipefail
@@ -68,21 +68,31 @@ if [[ -n "$t" ]]; then
   hc send "$t" "$prompt" >/dev/null
   print -u2 "hc-agent: $role reused ($t)"
 else
-  read -r pane count <<<"$(herdr-app ls | OF="$of" python3 -c '
+  if [[ -z "$place" && "$of" == "$HC_TERMINAL_ID" ]]; then
+    # Grid by count of this tab's agent panes, oldest first: right of me, under me, under the 1st, then under the newest.
+    agents=($(role_panes | while read -r at ar; do
+      print "$(hc get "$at" --json | python3 -c 'import sys, json; print(json.load(sys.stdin)["created_ms"])') $at"
+    done | sort -n | awk '{ print $2 }'))
+    case ${#agents} in
+      0) place=right ;;
+      1) place=down ;;
+      2) of=${agents[1]} place=down ;;
+      *) of=${agents[-1]} place=down ;;
+    esac
+  fi
+  [[ -n "$place" ]] || place=right
+  pane="$(herdr-app ls | OF="$of" python3 -c '
 import os, sys, json
 for s in json.load(sys.stdin)["spaces"]:
     for t in s["tabs"]:
-        panes = [x["pane"] for x in t["terminals"] if x.get("pane")]
         for x in t["terminals"]:
-            if x["terminal"] == os.environ["OF"] and x.get("pane"):
-                print(x["pane"], len(panes)); sys.exit()
-')" || true
-  [[ -n "${pane:-}" ]] || { print -u2 "hc-agent: Herdr app not showing $of"; exit 3; }
-  [[ -n "$place" ]] || { (( count > 1 )) && place=down || place=right; }
+            if x["terminal"] == os.environ["OF"] and x.get("pane"): print(x["pane"])
+')"
+  [[ -n "$pane" ]] || { print -u2 "hc-agent: Herdr app not showing $of"; exit 3; }
 
   # pane.split has no folder argument: cd inside the pane, then exec the agent.
   argv="$(python3 -c 'import sys, json; print(json.dumps(sys.argv[1:]))' \
-    zsh -c 'cd "$1" && shift && exec "$@"' _ "$PWD" "$@" "$prompt")"
+    zsh -c 'cd "$1" && shift && exec "$@"' _ "$PWD" "$@" -- "$prompt")"
   read -r new_pane t <<<"$(herdr-app do pane.split "{\"direction\":\"$place\",\"pane\":\"$pane\",\"argv\":$argv}" \
     | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
   hc label "$t" "hc-agent.role=$role" >/dev/null
@@ -91,10 +101,22 @@ for s in json.load(sys.stdin)["spaces"]:
 fi
 print -u2 "hc-agent: steer it in its pane or with hc attach $t; close with hc-agent close $role"
 
-deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} ))
+# Status comes from the agent's OSC reports to hc; agents that don't report fall back to the timeout.
+status() { hc get "$t" --json | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["state"], (d.get("status") or {}).get("state") or "none")'; }
+deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} )) since=$SECONDS idle=0 nudged=0
 until [[ -s "$out" ]]; do
-  if [[ "$(hc get "$t" --json | python3 -c 'import sys, json; print(json.load(sys.stdin)["state"])')" != live ]]; then
+  read -r state agent <<<"$(status)"
+  if [[ "$state" != live ]]; then
     print -u2 "hc-agent: $t exited before writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
+  fi
+  # Idle with no report (after a 20s start grace): remind once, then fail so the operator hears about it.
+  [[ "$agent" == (idle|done) ]] && (( SECONDS - since > 20 )) && (( ++idle )) || idle=0
+  if (( idle >= 3 )); then
+    if (( nudged )); then
+      print -u2 "hc-agent: $t went idle without writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
+    fi
+    hc send "$t" "You stopped without writing your report. Write your complete final report to $out now." >/dev/null
+    nudged=1 since=$SECONDS idle=0
   fi
   (( SECONDS < deadline )) || { print -u2 "hc-agent: timeout, $t left running"; exit 124; }
   sleep 5
