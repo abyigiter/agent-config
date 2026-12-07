@@ -5,8 +5,8 @@
 #   hc-agent [--fresh] [--place right|down] [--of <terminal>] <role> <prompt-file> <out-file> -- <agent cmd...>
 #   hc-agent close <role>... | --all
 # --fresh: close this tab's pane for <role> first and start a new one.
-# Layout: the first agent splits the caller right; later agents split the tallest
-#   agent pane down, so the caller keeps its half. --of/--place override.
+# Layout: a 2x2 grid with the caller top-left: 1st agent right of it, 2nd under it,
+#   3rd under the 1st, more under the newest agent. --of/--place override.
 # Exit 3: not inside the Herdr app; callers fall back to subagents.
 # HC_AGENT_TIMEOUT: seconds before giving up (default 3600).
 set -euo pipefail
@@ -69,12 +69,16 @@ if [[ -n "$t" ]]; then
   print -u2 "hc-agent: $role reused ($t)"
 else
   if [[ -z "$place" && "$of" == "$HC_TERMINAL_ID" ]]; then
-    best=0 tallest=""
-    role_panes | while read -r at ar; do
-      rows="$(hc get "$at" --json | python3 -c 'import sys, json; print(json.load(sys.stdin).get("rows") or 0)')"
-      (( rows > best )) && { best=$rows; tallest=$at; }
-    done
-    [[ -n "$tallest" ]] && { of=$tallest; place=down; }
+    # Grid by count of this tab's agent panes, oldest first: right of me, under me, under the 1st, then under the newest.
+    agents=($(role_panes | while read -r at ar; do
+      print "$(hc get "$at" --json | python3 -c 'import sys, json; print(json.load(sys.stdin)["created_ms"])') $at"
+    done | sort -n | awk '{ print $2 }'))
+    case ${#agents} in
+      0) place=right ;;
+      1) place=down ;;
+      2) of=${agents[1]} place=down ;;
+      *) of=${agents[-1]} place=down ;;
+    esac
   fi
   [[ -n "$place" ]] || place=right
   pane="$(herdr-app ls | OF="$of" python3 -c '
