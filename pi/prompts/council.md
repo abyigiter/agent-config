@@ -1,9 +1,9 @@
 ---
-description: Three blind planners on different models (GLM 5.4, DeepSeek V4 Pro, Kimi K3) answer a plan or decision question in parallel panes; the main session merges them into one plan or decision memo.
+description: Three blind planners on different models (GLM 5.4, DeepSeek V4 Pro, Kimi K3.1 Pro) answer a plan or decision question in parallel panes; the main session merges them into one plan or decision memo.
 ---
 Council on: $@
 
-Read `~/.claude/workflow-panes.md` and follow its Council section, Pi column (role `planner`, members `glm`, `deepseek`, `kimi`). Workflow name for file names: `pi-council`. Without panes, run the 3 as one parallel `subagent` call: agent `planner`, models `openrouter/z-ai/glm-5.4:high`, `openrouter/deepseek/deepseek-v4-pro-0813:high`, `openrouter/moonshotai/kimi-k3:high`. This replaces pi-subagents' own `/council` (hidden in `pi/settings.json`). `/implement` calls this for its plan step; then the question is the task, and the context is the scout's output plus settled decisions.
+Read `~/.claude/workflow-panes.md` and follow its Council section, Pi column (role `planner`, members `glm`, `deepseek`, `kimi`). Workflow name for file names: `pi-council`. Without panes, run the 3 as one parallel `subagent` call: agent `planner`, models `openrouter/z-ai/glm-5.4:high`, `openrouter/deepseek/deepseek-v4-pro-0813:high`, `openrouter/moonshotai/kimi-k3.1-pro:high`. This replaces pi-subagents' own `/council` (hidden in `pi/settings.json`). `/implement` calls this for its plan step; then the question is the task, and the context is the scout's output plus settled decisions.
 
 1. If the question is trivial or already settled, answer it directly and stop. Say why in one line.
 2. Gather context once, so all members start from the same facts: the scout's output if called from `/implement`, otherwise run `scout` on the code the question touches. Skip the scout for questions that need no code.
