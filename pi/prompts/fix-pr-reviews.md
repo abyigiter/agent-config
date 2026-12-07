@@ -1,5 +1,5 @@
 ---
-description: Address every review comment on your PR. Scout collects, planner triages, worker (GLM 5.4) fixes, main session approves, then commit, push, reply and resolve
+description: Address every review comment on your PR. Scout collects, planner triages, worker (DeepSeek Flash Nitro) fixes, main session approves, then commit, push, reply and resolve
 ---
 Follow `~/.claude/commands/fix-pr-reviews.md` exactly, reading `$ARGUMENTS` there as: $@
 

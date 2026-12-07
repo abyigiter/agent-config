@@ -1,5 +1,5 @@
 ---
-description: Verifier (GLM 5.4) starts the app if needed and checks the change in the real browser with ego-browser; screenshots plus pass/fail per check. Read-only
+description: Verifier (DeepSeek Flash Nitro) starts the app if needed and checks the change in the real browser with ego-browser; screenshots plus pass/fail per check. Read-only
 ---
 Follow `~/.claude/commands/verify.md` exactly, reading `$ARGUMENTS` there as: $@
 

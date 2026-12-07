@@ -26,14 +26,25 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 
 | Role | Claude Code | Pi |
 |---|---|---|
-| scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/scout.md)"` | same |
+| scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash --thinking high --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/scout.md)"` | same |
 | planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` |
-| worker | `pi --provider openrouter --model z-ai/glm-5.4` | same |
+| worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` | same |
+| worker-glm (escalation) | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` | same |
 | reviewer | `claude --model opus --effort <medium\|high> --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` |
 | cr | `claude --permission-mode auto` | same |
-| verifier | `pi --provider openrouter --model z-ai/glm-5.4` (loads the `ego-browser` skill itself) | same |
+| verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
 
 Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
+
+## Checks the worker runs
+
+The worker (and `worker-glm`) runs only the checks for what it changed, and says which ones it ran:
+- The tests that cover the changed code, as narrow as possible: one package or file, `-run TestName` / a single test file, not the whole suite.
+- The formatter or linter on the changed files only, when it is fast.
+- Never: the full test suite, repo-wide lint or type-check, `make test` / `make lint` / `make check` at the root, all-package builds, docker, e2e or browser suites. CI runs those.
+- If no targeted test exists for a change, say so in the report instead of running a broad one.
+
+Put this rule in every worker task, word for word: `Run only the tests for the code you changed (narrowest package/file/test name) and the formatter on changed files. Do not run the full suite, repo-wide lint or type-check, or root make targets; CI does that. Report which checks you ran.`
 
 ## Council (parallel panes)
 

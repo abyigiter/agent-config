@@ -43,7 +43,7 @@ Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framew
 | `pi/settings.json` | Pi via OpenRouter. GLM 5.4 at high thinking by default. The model cycle also has GLM 5.3 / 5.3 Flash / 5.3 Flash Nitro, DeepSeek V4 Pro / V4.1 Flash, Kimi K3.1 Pro, Grok 4.7, GPT-6.1 Sol / 6 Luna / 6 Astra, and Claude Fable / Sonnet / Opus / Haiku. Gemini, Muse Spark, and Qwen are out: our OpenRouter ZDR policy rejects them (Qwen has no ZDR endpoint). MCPs stay in a machine-local `~/.pi/agent/mcp.json`, not in the repo. |
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Every workflow uses it. See [Herdr panes](#herdr-panes). |
-| `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on GLM 5.4 via Pi; planner (Fable or Opus) and reviewer (Opus) stay Claude. `workflow-panes.md` holds the shared pane rules and commands. See [Roles and models](#roles-and-models). |
+| `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on DeepSeek V4.1 Flash Nitro via Pi; planner (Fable or Opus) and reviewer (Opus) stay Claude. `workflow-panes.md` holds the shared pane rules and commands. See [Roles and models](#roles-and-models). |
 | `pi/prompts/` | Pi slash commands. Each workflow is a thin wrapper that runs the matching `.claude/commands/<name>.md` with the Pi column of `workflow-panes.md` (no Claude, no GPT). Only `/cr` is its own file: it shells out to `claude`. No subagent extension: roles run as Herdr panes, or one at a time as `pi -p` outside Herdr. |
 | `pi/themes/` | Soft Catppuccin-Macchiato palette for the Pi TUI (`macchiato`, active by default). |
 
@@ -154,13 +154,13 @@ flowchart LR
 
 Before the planner, the session classifies the task. Clear goal, scope, and done-criteria: it prints `Classifier: ready` and moves on. Thin: it runs the `grilling` skill on the open decisions only. The planner always writes acceptance criteria, and the reviewer sees only the task and those criteria, never the worker's output.
 
-On BLOCK (bugs, design issues, or an unmet criterion) the worker fixes in the same pane and a fresh reviewer looks again, at most 2 rounds, then it stops and asks you. This replaced `/implement-and-review`.
+On BLOCK (bugs, design issues, or an unmet criterion) the worker fixes in the same pane and a fresh reviewer looks again; if it still blocks, the second round goes to GLM 5.4 in a fresh `worker-glm` pane. At most 2 rounds, then it stops and asks you. This replaced `/implement-and-review`.
 
 Flags:
 - `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
 - `verify`: after review, runs `/verify` with the plan's acceptance criteria; failures go back to the worker once. Without it, a UI diff ends with a `/verify` hint.
 
-Models: scout DeepSeek V4.1 Flash, worker GLM 5.4 on both platforms. Planner: Kimi K3.1 Pro in Pi; in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer: DeepSeek V4 Pro in Pi, Opus 5.5 medium in Claude Code.
+Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; a second fix round escalates to GLM 5.4 (`worker-glm`). Planner: Kimi K3.1 Pro in Pi; in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer: DeepSeek V4 Pro in Pi, Opus 5.5 medium in Claude Code.
 
 Sources: [Claude Code](.claude/commands/implement.md) · [Pi](pi/prompts/implement.md)
 
@@ -200,20 +200,20 @@ Sources: [Claude Code](.claude/commands/council-review.md) · [Pi](pi/prompts/co
 
 ### `/verify`
 
-A `verifier` pane (GLM 5.4) checks the change in the real browser with `ego-browser` (ego lite), not agent-browser. The main session builds up to 8 checks from your request, the plan's acceptance criteria and the UI files in the diff. The verifier reuses a running dev server or starts one in the hidden `app-<repo>` terminal (stop it with `hc kill app-<repo>`). It takes a screenshot per check and reads console errors, then reports each check as PASS / FAIL / BLOCKED. It never edits code. `/implement ... verify` runs it automatically.
+A `verifier` pane (DeepSeek V4.1 Flash Nitro) checks the change in the real browser with `ego-browser` (ego lite), not agent-browser. The main session builds up to 8 checks from your request, the plan's acceptance criteria and the UI files in the diff. The verifier reuses a running dev server or starts one in the hidden `app-<repo>` terminal (stop it with `hc kill app-<repo>`). It takes a screenshot per check and reads console errors, then reports each check as PASS / FAIL / BLOCKED. It never edits code. `/implement ... verify` runs it automatically.
 
 Sources: [Claude Code](.claude/commands/verify.md) · [Pi](pi/prompts/verify.md)
 
 ### `/fix-pr-reviews`
 
-Both platforms. Scout collects every review comment and thread, planner triages each into fix / add-test / stale / answer / disagree / ask with a draft reply, worker (GLM 5.4) makes the fixes. In Herdr all three run as panes. The main session then reads the full diff and approves each item, sending the worker back (same pane) at most twice. Only approved changes are committed. Push happens with `push` in the arguments, otherwise after you say `push`. After the push: fixed and stale threads get a `Fixed in <sha>` reply and are resolved; answer and disagree threads get a reply and stay open for the reviewer.
+Both platforms. Scout collects every review comment and thread, planner triages each into fix / add-test / stale / answer / disagree / ask with a draft reply, worker (DeepSeek Flash Nitro) makes the fixes. In Herdr all three run as panes. The main session then reads the full diff and approves each item, sending the worker back (same pane) at most twice. Only approved changes are committed. Push happens with `push` in the arguments, otherwise after you say `push`. After the push: fixed and stale threads get a `Fixed in <sha>` reply and are resolved; answer and disagree threads get a reply and stay open for the reviewer.
 
 ```mermaid
 flowchart LR
     S["scout<br/>comments + thread ids"] --> P["planner<br/>checklist + draft replies"]
     P --> A{"ask items?"}
     A -- "you decide" --> W
-    A -- none --> W["worker<br/>fixes, scoped checks"]
+    A -- none --> W["worker<br/>fixes, targeted tests"]
     W --> G{"main session<br/>approves diff"}
     G -- "item wrong (max 2x)" --> W
     G -- approved --> C["follow-up commit"]
@@ -283,9 +283,10 @@ Commands and rules: [`.claude/workflow-panes.md`](.claude/workflow-panes.md). Ro
 |---|---|---|---|
 | `scout` | DeepSeek V4.1 Flash (via `pi`) | same | no |
 | `planner` | Fable 5.2 or Opus 5.5, picked per task | Kimi K3.1 Pro (high) | no |
-| `worker` | GLM 5.4 (via `pi`) | same | yes |
+| `worker` | DeepSeek V4.1 Flash Nitro, high thinking (via `pi`). Runs only targeted tests for what it changed; CI runs the rest. | same | yes |
+| `worker-glm` | GLM 5.4 (via `pi`), `/implement`'s second fix round only | same | yes |
 | `reviewer` | Opus 5.5 (medium in `/implement`, high elsewhere) | DeepSeek V4 Pro (high) | no |
-| `verifier` | GLM 5.4 (via `pi`) + ego-browser | same | no |
+| `verifier` | DeepSeek V4.1 Flash Nitro (via `pi`) + ego-browser | same | no |
 | council members | Opus/Fable, DeepSeek V4 Pro, Kimi K3.1 Pro | GLM 5.4, DeepSeek V4 Pro, Kimi K3.1 Pro | no |
 
 Outside Herdr, Claude Code runs planner and reviewer through the Agent tool and the rest as `pi -p`; Pi runs every role as `pi -p`, one at a time. Called directly as Claude Code subagents (e.g. "use scout to ..."), `scout` is Haiku 5.5 and `worker` is Sonnet 5.5.
