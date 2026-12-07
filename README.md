@@ -28,10 +28,11 @@ Symlinks. Not a framework. If you want a platform, you are already lost.
 | `skills/` | How to code, review, debug, and draft Slack |
 | `cursor/rules/` | Cursor rules. ADHD is always on. Wiki schema is globbed to `wiki/**` and `raw/**`. |
 | `opencode/opencode.json` | OpenCode via OpenRouter. GLM 5.3 default, Fable planner, DeepSeek implementer. All OpenRouter models in the picker. ClickHouse, Bruin, Lightdash, Allium, Figma (desktop), Google Drive MCPs. Slack off. |
-| `pi/settings.json` | Pi via OpenRouter. GLM 5.3 Flash Nitro at max thinking by default (plain GLM 5.3 / 5.3 Flash still in the cycle), plus GPT-6.1 Sol / 6 Luna / 6 Astra, Grok 4.7, Claude Sonnet 5.5 / Opus 5.5 / Haiku 5.5, DeepSeek V4 Pro, Kimi K3, Qwen 3.8, Muse Spark 1.3, Gemini 4 Argon, and Gemini 4 Neon in the model cycle. MCPs stay in a machine-local `~/.pi/agent/mcp.json`, not in the repo. |
-| `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5). |
-| `.claude/agents/`, `.claude/commands/` | Claude Code subagents `scout` (Haiku 5.5), `planner` (Fable 5.2 default, `/implement` picks Fable or Opus per task) + `reviewer` (Opus 5.5, high effort), `worker` + `pr-fixer` (Sonnet 5.5; `/implement` runs `worker` on Haiku at max effort), and the same three chain commands. See [Claude subagents](#claude-subagents). |
-| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Gemini 4 Argon, high) and `pr-fixer` (Claude Sonnet 5.5, high) live in `pi/agents/`. Non-Claude on purpose, except `pr-fixer`, so PR fixes behave the same in pi and Claude Code. Chains: `/implement`, `/scout-and-plan`, `/implement-and-review`, `/fix-pr`, `/debug`, `/test-gap`, `/rollout-check`, `/code-review` (shells out to `claude`, always `--comment`). |
+| `pi/settings.json` | Pi via OpenRouter. GLM 5.4 at high thinking by default. The model cycle also has GLM 5.3 / 5.3 Flash / 5.3 Flash Nitro, DeepSeek V4 Pro / V4.1 Flash, Kimi K3, Grok 4.7, GPT-6.1 Sol / 6 Luna / 6 Astra, and Claude Fable / Sonnet / Opus / Haiku. Gemini, Muse Spark, and Qwen are out: our OpenRouter ZDR policy rejects them (Qwen has no ZDR endpoint). MCPs stay in a machine-local `~/.pi/agent/mcp.json`, not in the repo. |
+| `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
+| `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Used by `/implement`. See [Herdr panes](#herdr-panes). |
+| `.claude/agents/`, `.claude/commands/` | Claude Code subagents `scout` (Haiku 5.5), `planner` (Fable 5.2 default, `/implement` picks Fable or Opus per task), `reviewer` (Opus 5.5, high effort), `worker` + `pr-fixer` (Sonnet 5.5), and the chain commands. `/implement` runs scout on DeepSeek V4.1 Flash and worker on GLM 5.4, both via Pi. See [Claude subagents](#claude-subagents). |
+| `pi/agents/`, `pi/prompts/` | Subagents via the [`pi-subagents`](https://github.com/nicobailon/pi-subagents) package. Builtin `scout` / `reviewer` / `worker` get model overrides in `pi/settings.json` (`subagents.agentOverrides`); custom `planner` (Kimi K3, high) and `pr-fixer` (GLM 5.4, high) live in `pi/agents/`. No Claude or GPT in Pi agents, on purpose. Chains: `/implement`, `/scout-and-plan`, `/implement-and-review`, `/fix-pr`, `/debug`, `/test-gap`, `/rollout-check`, `/code-review` (shells out to `claude`, always `--comment`). |
 | `pi/extensions/*.ts` | Small local Pi extensions, linked into `~/.pi/agent/extensions/`. `fleet-hotkey.ts`: `ctrl+shift+a` opens `/subagents-fleet`. |
 | `pi/themes/` | Soft Catppuccin-Macchiato palette for the Pi TUI (`macchiato`, active by default). |
 
@@ -62,6 +63,7 @@ Symlinks. Not a framework. If you want a platform, you are already lost.
 | `writing-design-proposals` | An RFC a human can actually follow. |
 | `grilling` | Interview loop that stress-tests a plan. `/implement` classifies the task first and runs it only when the task is thin. From mattpocock/skills. |
 | `handoff` | Compact this chat for the next agent. You have to ask. |
+| `factory-lite` | [pkieltyka/factory](https://github.com/pkieltyka/factory) conventions, minus rodeo: `FACTORY.md` brief, `TODO.md` tracker, `learned:` notes loop, review rules. State lives in `~/.agents/factory/<slug>/`, never in the repo. |
 
 **Talk to humans**
 
@@ -103,6 +105,7 @@ No `local/` folder? Clone stays generic. That is the point.
 ~/.codex/SOUL.md
 ~/.agents/skills/<skill>
 ~/.claude/skills/<skill>
+~/.local/bin/hc-agent
 ~/.claude/agents/*.md
 ~/.claude/commands/*.md
 ~/.codex/skills/<skill>
@@ -132,12 +135,15 @@ flowchart LR
     R([request]) --> S["scout"]
     S -- "context + original task" --> P["planner"]
     P -- "plan + original task" --> W["worker"]
-    W --> O(["worker report"])
+    W --> V["reviewer<br/>(Claude Code only)"]
+    V --> O(["worker report + verdict"])
 ```
 
 Before the planner, the session classifies the task. Clear goal, scope, and done-criteria: it prints `Classifier: ready` and moves on. Thin: it runs the `grilling` skill on the open decisions only. The planner always writes acceptance criteria, and the reviewer sees only the task and those criteria, never the worker's output.
 
-Claude Code differs: the session picks the `planner` model per task (Fable for large or ambiguous work, Opus for small or scoped work), `worker` is Gemini 4 Neon at high effort, run through the Pi CLI (`pi -p`) since the Agent tool can't pick Gemini; Pi's `/implement` pins the same model on the worker run, and a final fast review runs: `reviewer` (Opus 5.5, medium) reads the diff and reports. It does not apply fixes.
+Claude Code differs: the session picks the `planner` model per task (Fable for large or ambiguous work, Opus for small or scoped work). `scout` (DeepSeek V4.1 Flash) and `worker` (GLM 5.4) run through Pi, since the Agent tool only runs Claude models; Pi's `/implement` pins GLM 5.4 on the worker too. A final fast review runs: `reviewer` (Opus 5.5, medium) reads the diff and reports. It does not apply fixes.
+
+Inside Herdr, every role runs as a live pane instead of a hidden subagent. See [Herdr panes](#herdr-panes).
 
 Sources: [Claude Code](.claude/commands/implement.md) · [Pi](pi/prompts/implement.md)
 
@@ -184,7 +190,7 @@ Sources: [Claude Code](.claude/commands/implement-and-review.md) · [Pi](pi/prom
 
 ### `/fix-pr`
 
-You describe a fix for your own PR; `pr-fixer` (Sonnet 5.5) makes it on the checked-out PR head. The main session then makes a new follow-up commit (never an amend). It pushes only if you pass `push`. Review comments are not read: that is `/fix-pr-reviews`.
+You describe a fix for your own PR; `pr-fixer` (Sonnet 5.5 in Claude Code, GLM 5.4 in Pi) makes it on the checked-out PR head. The main session then makes a new follow-up commit (never an amend). It pushes only if you pass `push`. Review comments are not read: that is `/fix-pr-reviews`.
 
 ```mermaid
 flowchart LR
@@ -222,6 +228,29 @@ flowchart LR
 
 Sources: debug ([Claude Code](.claude/commands/debug.md) · [Pi](pi/prompts/debug.md)) · test-gap ([Claude Code](.claude/commands/test-gap.md) · [Pi](pi/prompts/test-gap.md)) · rollout-check ([Claude Code](.claude/commands/rollout-check.md) · [Pi](pi/prompts/rollout-check.md))
 
+## Herdr panes
+
+Inside the [Herdr](https://herdr.dev) desktop app (`HC_TERMINAL_ID` is set), `/implement` runs each role as a live pane in the current tab through `bin/hc-agent`, instead of as a hidden subagent. You can watch every role work and type into its pane to steer it. Outside Herdr, it falls back to the subagents above.
+
+```text
+┌────────────┬────────────┐
+│ you        │ 1st agent  │
+├────────────┼────────────┤
+│ 2nd agent  │ 3rd agent  │
+└────────────┴────────────┘
+```
+
+```bash
+hc-agent [--fresh] [--place right|down] [--of <terminal>] <role> <prompt-file> <out-file> -- <agent cmd...>
+hc-agent close <role>... | --all
+```
+
+- The agent writes its report to `<out-file>`; `hc-agent` prints it and returns.
+- Panes stay open. Calling the same role again sends the new task into its pane, keeping its context, so the main session can say "tell worker to also fix X". `--fresh` replaces the pane. `/implement` uses `--fresh` on each role's first call per run and always for the reviewer, so the review stays blind.
+- Panes close only when you close them or ask for `hc-agent close`.
+- If an agent goes idle without writing its report, it gets one reminder, then `hc-agent` exits 1 with the agent's last screen. Exit 3 means "not in Herdr" (callers fall back). `HC_AGENT_TIMEOUT` (default 3600s) caps the wait.
+- Panes are not children of the main session: if it dies mid-run, they stay until closed.
+
 ## Pi subagents
 
 After `./install.sh`, run `/reload` in pi (or start a new session).
@@ -230,18 +259,18 @@ Chain diagrams: [Subagent workflows](#subagent-workflows).
 
 | Agent | Model | Defined in |
 |---|---|---|
-| `scout` | GPT-6 Luna (low thinking) | `pi-subagents` builtin, model override in `pi/settings.json` |
-| `planner` | Gemini 4 Argon (high) | `pi/agents/planner.md` (read-only tools) |
-| `reviewer` | GPT-6.1 Sol | builtin + override |
-| `worker` | GLM 5.3 Flash Nitro `:nitro:max` | builtin + override |
-| `pr-fixer` | Claude Sonnet 5.5 (high) | `pi/agents/pr-fixer.md` (edit tools, used by `/fix-pr`) |
+| `scout` | DeepSeek V4.1 Flash (max thinking) | `pi-subagents` builtin, model override in `pi/settings.json` |
+| `planner` | Kimi K3 (high) | `pi/agents/planner.md` (read-only tools) |
+| `reviewer` | DeepSeek V4 Pro (high) | builtin + override |
+| `worker` | GLM 5.4 (high) | builtin + override |
+| `pr-fixer` | GLM 5.4 (high) | `pi/agents/pr-fixer.md` (edit tools, used by `/fix-pr`) |
 
 Other builtins (`researcher`, `oracle`, `delegate`, `evidence-auditor`, ...) inherit the session model.
 
 Chains:
 
 ```
-/implement add input validation to the signup handler      # scout -> planner -> worker
+/implement add input validation to the signup handler      # scout -> planner -> worker (Herdr panes when inside Herdr)
 /scout-and-plan migrate auth to OAuth                       # scout -> planner, no edits
 /implement-and-review add retry to the webhook client      # worker -> reviewer -> worker
 /code-review high 42                                       # Claude built-in review via claude CLI; always posts inline comments
@@ -276,15 +305,15 @@ The same five roles and chains as Pi, for Claude Code. Chain diagrams: [Subagent
 
 | Agent | Model | Tools |
 |---|---|---|
-| `scout` | Haiku 5.5 | Read, Grep, Glob, Bash (read-only) |
+| `scout` | Haiku 5.5 (`/implement` runs DeepSeek V4.1 Flash via Pi instead) | Read, Grep, Glob, Bash (read-only) |
 | `planner` | Fable 5.2, `effort: medium` (`/implement` overrides with Fable or Opus per task) | Read, Grep, Glob |
 | `reviewer` | Opus 5.5, `effort: high` | Read, Grep, Glob, Bash (read-only) |
-| `worker` | Sonnet 5.5 (`/implement` runs Gemini 4 Neon high via Pi instead) | all |
+| `worker` | Sonnet 5.5 (`/implement` runs GLM 5.4 via Pi instead) | all |
 | `pr-fixer` | Sonnet 5.5 | Read, Edit, Write, Grep, Glob, Bash |
 
 ```
 /scout-and-plan migrate auth to OAuth                     # scout -> planner, no edits
-/implement add input validation to the signup handler    # scout -> planner -> worker
+/implement add input validation to the signup handler    # scout -> planner -> worker -> reviewer (Herdr panes when inside Herdr)
 /implement-and-review add retry to the webhook client    # worker -> reviewer -> worker (fix pass only if needed)
 /cr high 42                                               # built-in /code-review + --comment (named cr to avoid shadowing it)
 /fix-pr-reviews 42 commit                                # scout -> planner -> worker; replies on disagree threads, commit/push only if asked
