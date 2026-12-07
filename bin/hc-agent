@@ -1,0 +1,65 @@
+#!/usr/bin/env zsh
+# Run an interactive agent as a live pane in the caller's Herdr tab, block until
+# it writes its report, print the report, close the pane.
+#   hc-agent [--keep] [--place right|down] [--of <terminal>] <name> <prompt-file> <out-file> -- <agent cmd...>
+# --of: terminal whose pane gets split (default: the caller). --place default:
+#   right when that tab has one pane, else down (2nd pane right, 3rd under the caller).
+# Exit 3: not inside the Herdr app; callers fall back to subagents.
+# HC_AGENT_TIMEOUT: seconds before giving up (default 3600).
+set -euo pipefail
+
+keep=0 place="" of="${HC_TERMINAL_ID:-}"
+while [[ "${1:-}" == --* && "$1" != "--" ]]; do
+  case "$1" in
+    --keep) keep=1; shift ;;
+    --place) place="$2"; shift 2 ;;
+    --of) of="$2"; shift 2 ;;
+    *) print -u2 "hc-agent: unknown flag $1"; exit 2 ;;
+  esac
+done
+(( $# >= 5 )) && [[ "$4" == "--" ]] || { print -u2 "usage: hc-agent [--keep] [--place right|down] [--of <t>] <name> <prompt-file> <out-file> -- <cmd...>"; exit 2; }
+name="$1" prompt_file="$2" out="${3:A}"; shift 4
+[[ -z "$place" || "$place" == (right|down) ]] || { print -u2 "hc-agent: --place is right or down"; exit 2; }
+[[ -n "$of" ]] || { print -u2 "hc-agent: not in Herdr"; exit 3; }
+[[ -f "$prompt_file" ]] || { print -u2 "hc-agent: no prompt file $prompt_file"; exit 2; }
+
+# Find the pane showing $of and how many panes its tab has.
+read -r pane count <<<"$(herdr-app ls 2>/dev/null | OF="$of" python3 -c '
+import os, sys, json
+for s in json.load(sys.stdin)["spaces"]:
+    for t in s["tabs"]:
+        panes = [x["pane"] for x in t["terminals"] if x.get("pane")]
+        for x in t["terminals"]:
+            if x["terminal"] == os.environ["OF"] and x.get("pane"):
+                print(x["pane"], len(panes)); sys.exit()
+')" || true
+[[ -n "${pane:-}" ]] || { print -u2 "hc-agent: Herdr app not showing $of"; exit 3; }
+[[ -n "$place" ]] || { (( count > 1 )) && place=down || place=right; }
+
+prompt="$(<"$prompt_file")
+
+When you are done, write your complete final report to $out (overwrite it). The operator reads only that file, not this chat."
+rm -f "$out"
+
+# pane.split has no folder argument: cd inside the pane, then exec the agent.
+argv="$(python3 -c 'import sys, json; print(json.dumps(sys.argv[1:]))' \
+  zsh -c 'cd "$1" && shift && exec "$@"' _ "$PWD" "$@" "$prompt")"
+read -r new_pane t <<<"$(herdr-app do pane.split "{\"direction\":\"$place\",\"pane\":\"$pane\",\"argv\":$argv}" \
+  | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
+herdr-app do pane.rename "{\"pane\":\"$new_pane\",\"name\":\"$name\"}" >/dev/null 2>&1 || true
+print -u2 "hc-agent: $name running as $t, $place of $of (hc attach $t to steer)"
+
+deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} ))
+until [[ -s "$out" ]]; do
+  state="$(hc get "$t" --json | python3 -c 'import sys, json; print(json.load(sys.stdin)["state"])')"
+  if [[ "$state" != live ]]; then
+    print -u2 "hc-agent: $t exited before writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
+  fi
+  (( SECONDS < deadline )) || { print -u2 "hc-agent: timeout, $t left running"; exit 124; }
+  sleep 5
+done
+
+# Let it finish the turn that wrote the file before closing.
+hc wait "$t" --timeout 60 >/dev/null 2>&1 || true
+cat "$out"
+(( keep )) || hc kill "$t" >/dev/null 2>&1 || true

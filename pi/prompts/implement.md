@@ -5,7 +5,9 @@ Task: $@
 
 First, classify the task. Ready means goal, scope, and done-criteria are clear and no open decision would change the plan: write one line `Classifier: ready - <reason>` and set DECISIONS to "none". If thin, load the `grilling` skill and grill me only on the open decisions, wait until I confirm shared understanding, then set DECISIONS to a short summary of the settled decisions.
 
-Launch exactly this workflow: put the block below in your reply as a ```js workflow fenced block and call `subagent({ workflow: true })` in the same reply. Do not write it to a file. Replace TASK and DECISIONS with the task and the settled decisions, as JS strings.
+**Panes (Herdr).** If `HC_TERMINAL_ID` is set, skip the workflow block and run the same chain (scout, planner, worker, same tasks) as live panes in this tab with bash: write each role's task to `/tmp/pi-implement-<role>-prompt.md` and run `hc-agent <role> /tmp/pi-implement-<role>-prompt.md /tmp/pi-implement-<role>-out.md -- <cmd>` from the repo root; stdout is the role's report. Commands: scout `claude --agent scout --model haiku --permission-mode auto`, planner `claude --agent planner --model opus --permission-mode auto`, worker `pi --provider openrouter --model z-ai/glm-5.4`. If `hc-agent` exits 3, use the workflow below; any other non-zero exit is a failure to report.
+
+Otherwise launch exactly this workflow: put the block below in your reply as a ```js workflow fenced block and call `subagent({ workflow: true })` in the same reply. Do not write it to a file. Replace TASK and DECISIONS with the task and the settled decisions, as JS strings.
 
 ```js workflow
 const TASK = "<task>";
