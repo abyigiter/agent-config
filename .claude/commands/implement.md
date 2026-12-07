@@ -1,5 +1,5 @@
 ---
-description: Scout (DeepSeek V4.1 Flash via Pi) gathers context, planner writes the plan, worker (GLM 5.4 via Pi) implements it, reviewer (Opus 5.5 medium) reviews blind, worker fixes (max 2 rounds). `council`: 3 planners; `verify`: browser check.
+description: "Scout (DeepSeek V4.1 Flash via Pi) gathers context, planner writes the plan, worker (GLM 5.4 via Pi) implements it, reviewer (Opus 5.5 medium) reviews blind, worker fixes (max 2 rounds). `council`: 3 planners; `verify`: browser check."
 argument-hint: <task> [council] [verify]
 ---
 Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow it for every role (panes in Herdr, fallback otherwise). Workflow name for file names: `implement`. Reviewer effort: medium. For `planner`, you pick per task: `fable` for large, ambiguous, cross-cutting, or architecture-heavy work; `opus` for small or well-scoped work. State the pick and why in one line before calling it.
