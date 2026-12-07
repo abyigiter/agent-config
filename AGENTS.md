@@ -55,7 +55,7 @@ Off only if I say "stop adhd mode" or "normal mode".
 ## Verification
 
 - A task isn't done until verified: run lint, type-check, and tests (Makefile target if one exists). No fake verification.
-- Write tests for testable things: pure functions, business logic, utilities, transformations.
+- Write tests only for behavior the code clearly defines (business rules, calculations, transforms, errors callers rely on), with the fewest cases that cover each branch. Nothing for trivial or framework code. See the `lean-tests` skill.
 - If you can't verify (no env, no test infra, no UI access), say so plainly. "Compiles" and "tests pass" are not "it does what was asked". Reread the request before signing off.
 
 ## Tooling
