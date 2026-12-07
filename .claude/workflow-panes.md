@@ -31,7 +31,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 | worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` | same |
 | worker-glm (escalation) | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` | same |
 | reviewer | `claude --model opus --effort <medium\|high> --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` |
-| cr | `claude --permission-mode auto` | same |
+| cr | `claude --permission-mode auto` (runs `/cr` itself) | not used: Pi's `/cr` runs `reviewer` and posts the review itself |
 | verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
 
 Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.

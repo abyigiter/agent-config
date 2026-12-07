@@ -44,7 +44,7 @@ Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framew
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Every workflow uses it. See [Herdr panes](#herdr-panes). |
 | `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on DeepSeek V4.1 Flash Nitro via Pi; planner (Fable or Opus) and reviewer (Opus) stay Claude. `workflow-panes.md` holds the shared pane rules and commands. See [Roles and models](#roles-and-models). |
-| `pi/prompts/` | Pi slash commands. Each workflow is a thin wrapper that runs the matching `.claude/commands/<name>.md` with the Pi column of `workflow-panes.md` (no Claude, no GPT). Only `/cr` is its own file: it shells out to `claude`. No subagent extension: roles run as Herdr panes, or one at a time as `pi -p` outside Herdr. |
+| `pi/prompts/` | Pi slash commands. Each workflow is a thin wrapper that runs the matching `.claude/commands/<name>.md` with the Pi column of `workflow-panes.md` (no Claude, no GPT). Only `/cr` is its own file: a Pi `reviewer` (DeepSeek V4 Pro) reviews the PR, and the Pi session posts one review in the same format as Claude Code's `/cr`. No subagent extension: roles run as Herdr panes, or one at a time as `pi -p` outside Herdr. |
 | `pi/themes/` | Soft Catppuccin-Macchiato palette for the Pi TUI (`macchiato`, active by default). |
 
 `CLAUDE.md` says `@SOUL.md`. Project `AGENTS.md` still wins in a repo.
@@ -303,7 +303,7 @@ Same names and arguments on both platforms.
 /council should webhooks retry in the worker or the queue? # 3 planners in parallel panes, merged into one decision memo
 /council-review 42 comment                               # 3 blind reviewers in parallel panes, merged into one PR review
 /verify signup form shows the new error state           # verifier pane checks it in ego-browser, screenshots + PASS/FAIL
-/cr high 42                                               # built-in /code-review + --comment (named cr to avoid shadowing it)
+/cr high 42                                               # Claude Code: built-in /code-review + --comment; Pi: DeepSeek V4 Pro reviewer. Both post ONE review
 /fix-pr-reviews 42 push                                  # scout -> planner -> worker -> main session approves -> commit, push, reply, resolve
 /debug 502 on POST /transfers after deploy             # scout -> planner (ranked hypotheses) -> worker (check, then fix)
 /test-gap                                                # reviewer finds untested changes -> worker writes tests only
