@@ -274,6 +274,7 @@ hc-agent close <role>... | --all
 - Panes close only when you close them or ask for `hc-agent close`.
 - If an agent goes idle without writing its report, it gets one reminder, then `hc-agent` exits 1 with the agent's last screen. Exit 3 means "not in Herdr" or "called from inside an agent pane" (`HC_AGENT_ROLE` is set in every pane, so a pane's own workflows don't open nested panes); callers fall back. `HC_AGENT_TIMEOUT` (default 3600s) caps the wait.
 - Parallel calls (a council) are fine: `hc-agent` takes a per-tab lock while it places and labels a pane, so three panes started at once still form the grid.
+- The grid grows with the pane count: 2x2 up to 4 panes, 3 columns at 5-9, 4 at 10-16, sizes evened out (`bin/hc-grid`). Adding a column parks and re-adds the agent panes, which needs the tab on screen; a hidden tab keeps its columns and stacks new panes, so your view never jumps.
 - Panes are not children of the main session: if it dies mid-run, they stay until closed.
 
 ## Roles and models
