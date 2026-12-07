@@ -2,7 +2,7 @@
 name: pr-fixer
 description: Makes a fix the author describes on their checked-out PR branch. Edits, runs scoped checks, never commits or pushes.
 tools: read, grep, find, ls, bash, edit, write
-model: openrouter/anthropic/claude-sonnet-5.5:high
+model: openrouter/z-ai/glm-5.4:high
 inheritProjectContext: true
 defaultContext: fresh
 ---
