@@ -106,10 +106,13 @@ mkdir -p "$HOME/.pi/agent/themes"
 ln -sfn "$repo_dir/pi/themes/"*.json "$HOME/.pi/agent/themes/"
 ln -sfn "$repo_dir/pi/keybindings.json" "$HOME/.pi/agent/keybindings.json"
 ln -sfn "$repo_dir/pi/models.json" "$HOME/.pi/agent/models.json"
-mkdir -p "$HOME/.pi/agent/agents" "$HOME/.pi/agent/prompts" "$HOME/.pi/agent/extensions"
-ln -sfn "$repo_dir/pi/extensions/"*.ts "$HOME/.pi/agent/extensions/"
-ln -sfn "$repo_dir/pi/agents/"*.md "$HOME/.pi/agent/agents/"
+mkdir -p "$HOME/.pi/agent/prompts"
 ln -sfn "$repo_dir/pi/prompts/"*.md "$HOME/.pi/agent/prompts/"
+
+# Drop links into this repo whose target was removed (renamed or deleted workflows, agents, extensions).
+for l in "$HOME"/.pi/agent/{agents,prompts,extensions}/*(N@) "$HOME"/.claude/{agents,commands}/*(N@); do
+  [[ ! -e "$l" && "$(readlink "$l")" == "$repo_dir"/* ]] && rm -f "$l"
+done
 # Pi already loads ~/AGENTS.md via the cwd chain; a ~/.pi/agent/AGENTS.md copy would double-load.
 rm -f "$HOME/.pi/agent/AGENTS.md"
 [[ -f "$HOME/.pi/agent/mcp.json" ]] || echo "  Pi MCPs are machine-local: create ~/.pi/agent/mcp.json (not in the repo)"

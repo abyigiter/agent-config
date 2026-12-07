@@ -34,25 +34,6 @@
     "npm:pi-web-access",
     "npm:cc-safety-net",
     "npm:@plannotator/pi-extension",
-    "git:github.com/abyigiter/claude-usage-bar",
-    {
-      "source": "npm:pi-subagents",
-      "prompts": [
-        "-prompts/council.md"
-      ]
-    }
-  ],
-  "subagents": {
-    "agentOverrides": {
-      "scout": {
-        "model": "openrouter/deepseek/deepseek-v4.1-flash"
-      },
-      "reviewer": {
-        "model": "openrouter/deepseek/deepseek-v4-pro-0813:high"
-      },
-      "worker": {
-        "model": "openrouter/z-ai/glm-5.4"
-      }
-    }
-  }
+    "git:github.com/abyigiter/claude-usage-bar"
+  ]
 }

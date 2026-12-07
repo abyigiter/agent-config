@@ -1,16 +1,10 @@
 ---
-description: Scout gathers context, planner creates implementation plan (no implementation)
+description: Scout gathers context, planner (Kimi K3.1 Pro) writes the implementation plan. No implementation
 ---
-Task: $@
+Follow `~/.claude/commands/scout-and-plan.md` exactly, reading `$ARGUMENTS` there as: $@
 
-**Panes (Herdr).** Read `~/.claude/workflow-panes.md` and follow it (Pi column). Workflow name for file names: `pi-scout-and-plan`. In panes, run the roles of the workflow below one by one, with the same tasks, in the same order and with the same stop conditions.
-
-Without panes, launch exactly this workflow: put the block below in your reply as a ```js workflow fenced block and call `subagent({ workflow: true })` in the same reply. Do not write it to a file. Replace TASK with the task above, as a JS string.
-
-```js workflow
-const TASK = "<task>";
-const scout = await runs.run("scout", { agent: "scout", task: "Find all code relevant to: " + TASK });
-return runs.run("plan", { agent: "planner", task: "Create an implementation plan for: " + TASK + "\n\nScout context:\n" + scout.output });
-```
-
-Return the planner's plan. Do NOT implement anything.
+You are in Pi, so:
+- Use the **Pi column** of `~/.claude/workflow-panes.md` for every role and every council member: panes via `hc-agent` in Herdr, otherwise its Pi fallback (`pi ... -p "<task>"`, one role at a time).
+- Where it says to pick a Claude model (`fable`, `opus`, effort) or use the Agent or Skill tool, use the Pi command for that role instead.
+- Put prompt and out files in `/tmp`, names prefixed `pi-` (e.g. `/tmp/pi-scout-and-plan-worker-prompt.md`); "scratchpad" means `/tmp`.
+- A reference to another `~/.claude/commands/<x>.md` means that workflow, run the same Pi way.
