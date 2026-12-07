@@ -246,6 +246,7 @@ hc-agent close <role>... | --all
 ```
 
 - The agent writes its report to `<out-file>`; `hc-agent` prints it and returns.
+- `hc-agent` adds `--name <role>` to the agent command (pi and claude both take it), so the Herdr sidebar lists the pane as `π - worker - <dir>` or `✳ reviewer` instead of the session title.
 - Panes stay open. Calling the same role again sends the new task into its pane, keeping its context, so the main session can say "tell worker to also fix X". `--fresh` replaces the pane. `/implement` uses `--fresh` on each role's first call per run and always for the reviewer, so the review stays blind.
 - Panes close only when you close them or ask for `hc-agent close`.
 - If an agent goes idle without writing its report, it gets one reminder, then `hc-agent` exits 1 with the agent's last screen. Exit 3 means "not in Herdr" (callers fall back). `HC_AGENT_TIMEOUT` (default 3600s) caps the wait.
