@@ -21,6 +21,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 - Never close panes yourself. I close them, or ask you to run `hc-agent close <role>` / `hc-agent close --all`.
 - Placement is automatic (`hc-grid`): an even grid, this pane top-left, agents row by row oldest first. 2x2 up to 4 panes, 3 columns at 5-9, 4 at 10-16. Adding a column rebuilds the grid only while this tab is on screen; otherwise new panes stack in the current columns. `--place right|down` and `--of <terminal>` (before the role) override it, e.g. for parallel scouts.
 - If an agent goes idle without writing its report, `hc-agent` reminds it once, then exits 1 with its screen: a failure, not a hang.
+- `hc-agent` tells each agent its time budget (`HC_AGENT_TIMEOUT`, default 60 minutes) and asks it to end the report with `Blocked: none` or `Blocked: <reason>`. A real blocker is echoed as `hc-agent: <role> Blocked: ...`: deal with it (fix the environment, answer the question, or tell me) before moving on, instead of treating the report as complete.
 
 ## Commands
 

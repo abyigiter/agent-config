@@ -10,7 +10,8 @@
 #   --of/--place override.
 # Exit 3: not inside the Herdr app, or called from inside an hc-agent pane
 #   (HC_AGENT_ROLE set: no nested panes); callers fall back to subagents.
-# HC_AGENT_TIMEOUT: seconds before giving up (default 3600).
+# HC_AGENT_TIMEOUT: seconds before giving up (default 3600); the prompt tells the agent this budget.
+# The report ends with "Blocked: none|<reason>"; a real blocker is echoed to stderr.
 set -euo pipefail
 
 [[ -n "${HC_TERMINAL_ID:-}" ]] || { print -u2 "hc-agent: not in Herdr"; exit 3; }
@@ -60,9 +61,13 @@ role="$1" prompt_file="$2" out="${3:A}"; shift 4
 [[ -f "$prompt_file" ]] || { print -u2 "hc-agent: no prompt file $prompt_file"; exit 2; }
 herdr-app ls >/dev/null 2>&1 || { print -u2 "hc-agent: Herdr app not running"; exit 3; }
 
+# Agents pace better against a limit they can see, and a blocker is cheaper reported than found by the idle nudge.
+mins=$(( ${HC_AGENT_TIMEOUT:-3600} / 60 ))
 prompt="$(<"$prompt_file")
 
-When you are done, write your complete final report to $out (overwrite it). The operator reads only that file, not this chat."
+Time: you have $mins minutes from now ($(date +%H:%M)); after that the operator stops waiting. Plan the work to fit, and if time runs short, write the report with what you have.
+
+When you are done, write your complete final report to $out (overwrite it). The operator reads only that file, not this chat. End the report with one line: \`Blocked: none\`, or \`Blocked: <what stopped or limited you>\` (a missing file, a credential or tool that failed, an unclear task)."
 rm -f "$out"
 
 (( fresh )) && close_role "$role"
@@ -131,4 +136,6 @@ done
 
 # Let it finish the turn that wrote the file so the next send lands on an idle prompt.
 reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
+blocked="$(grep -E '^[[:space:]*_`-]*Blocked:' "$out" | tail -1 | sed -E 's/^[^B]*//; s/[`*_]//g' || true)"
+[[ -n "$blocked" && ! "$blocked" =~ '^Blocked: *(none|no|n/a)\.? *$' ]] && print -u2 "hc-agent: $role $blocked"
 cat "$out"
