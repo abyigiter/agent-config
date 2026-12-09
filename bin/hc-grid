@@ -69,6 +69,8 @@ def even(cells, axis, grow, shrink):
     """Equalize a chain of panes on one axis. pane.resize drags a pane's border in the
     given direction: grow pane j by dragging its far border, shrink it by dragging the
     next pane's near border back. Sizes update about a second later."""
+    if len(cells) < 2:
+        return
     k = 0 if axis == "x" else 1
     per = 8.3 if axis == "x" else 17.0  # px per cell, corrected after each move
     for _ in range(3):

@@ -27,14 +27,14 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 | Role | Claude Code | Pi |
 |---|---|---|
 | scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash --thinking high --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/scout.md)"` | same |
-| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` |
+| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `role-agent planner` (Gemini 4 Neon high; falls back to Kimi K3.1 Pro) |
 | worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` | same |
 | worker-glm (escalation) | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` | same |
-| reviewer | `claude --model opus --effort <medium\|high> --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` |
+| reviewer | `claude --model opus --effort <medium\|high> --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `role-agent reviewer [--level low\|medium\|high\|xhigh]` (Gemini 4 Neon, default high; falls back to DeepSeek V4 Pro) |
 | cr | `claude --permission-mode auto` (runs `/cr` itself) | not used: Pi's `/cr` runs `reviewer` and posts the review itself |
 | verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
 
-Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
+Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. `role-agent` (`bin/role-agent`) picks the first backend with quota: Gemini 4 Neon on the Antigravity CLI (`agy usage` not at 0%), then Gemini 4 Neon on the Cursor CLI (a tiny probe passes), then the OpenRouter model in pi. It prints the backend it chose. One-shot form: `role-agent <role> -p "<task>"`, which also moves to the next backend when one fails mid-run. To force a backend in a pane, put it in the command: `env ROLE_AGENT_BACKEND=agy|cursor|pi role-agent ...` (panes do not inherit your shell env). Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
 
 ## Checks the worker runs
 

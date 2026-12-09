@@ -25,6 +25,7 @@ git clone https://github.com/abyigiter/agent-config.git ~/agent-config
 3. `~/.local/bin` on your PATH, then `install.sh` to link this repo's config.
 4. Asks for your OpenRouter key (hidden input, or `OPENROUTER_API_KEY=... ./setup.sh`) and saves it to `~/.pi/agent/auth.json`, mode 600. Pi and every agent pane use it.
 5. Runs `claude auth login` and `gh auth login` if you're not logged in, then checks that Pi answers through OpenRouter.
+6. Checks the Antigravity CLI (`agy`) and the Cursor CLI (`cursor-agent`). It installs neither: install them and log in yourself. Pi's planner and reviewer run Gemini 4 Neon on agy, then on Cursor when agy is out of quota, then on OpenRouter. Both are outside OpenRouter's ZDR policy.
 
 Left by hand: [ego lite](https://lite.ego.app/) for `/verify` (its onboarding adds `ego-browser`), and machine-local MCP config. `./setup.sh --check` prints what's installed and logged in, changing nothing.
 
@@ -40,11 +41,11 @@ Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framew
 | `skills/` | How to code, review, debug, and draft Slack |
 | `cursor/rules/` | Cursor rules. ADHD is always on. Wiki schema is globbed to `wiki/**` and `raw/**`. |
 | `opencode/opencode.json` | OpenCode via OpenRouter. GLM 5.3 default, Fable planner, DeepSeek implementer. All OpenRouter models in the picker. ClickHouse, Bruin, Lightdash, Allium, Figma (desktop), Google Drive MCPs. Slack off. |
-| `pi/settings.json` | Pi via OpenRouter. GLM 5.4 at high thinking by default. The model cycle also has GLM 5.3 / 5.3 Flash / 5.3 Flash Nitro, DeepSeek V4 Pro / V4.1 Flash, Kimi K3.1 Pro, Grok 4.7, GPT-6.1 Sol / 6 Luna / 6 Astra, and Claude Fable / Sonnet / Opus / Haiku. Gemini, Muse Spark, and Qwen are out: our OpenRouter ZDR policy rejects them (Qwen has no ZDR endpoint). MCPs stay in a machine-local `~/.pi/agent/mcp.json`, not in the repo. |
+| `pi/settings.json` | Pi via OpenRouter. GLM 5.4 at high thinking by default. The model cycle also has GLM 5.3 / 5.3 Flash / 5.3 Flash Nitro, DeepSeek V4 Pro / V4.1 Flash, Kimi K3.1 Pro, Grok 4.7, GPT-6.1 Sol / 6 Luna / 6 Astra, and Claude Fable / Sonnet / Opus / Haiku. Gemini, Muse Spark, and Qwen are out of the OpenRouter list: our ZDR policy rejects them (Qwen has no ZDR endpoint). MCPs stay in a machine-local `~/.pi/agent/mcp.json`, not in the repo. |
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Every workflow uses it. See [Herdr panes](#herdr-panes). |
 | `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on DeepSeek V4.1 Flash Nitro via Pi; planner (Fable or Opus) and reviewer (Opus) stay Claude. `workflow-panes.md` holds the shared pane rules and commands. See [Roles and models](#roles-and-models). |
-| `pi/prompts/` | Pi slash commands. Each workflow is a thin wrapper that runs the matching `.claude/commands/<name>.md` with the Pi column of `workflow-panes.md` (no Claude, no GPT). Only `/cr` is its own file: a Pi `reviewer` (DeepSeek V4 Pro) reviews the PR, and the Pi session posts one review in the same format as Claude Code's `/cr`. No subagent extension: roles run as Herdr panes, or one at a time as `pi -p` outside Herdr. |
+| `pi/prompts/` | Pi slash commands. Each workflow is a thin wrapper that runs the matching `.claude/commands/<name>.md` with the Pi column of `workflow-panes.md` (no Claude, no GPT). Only `/cr` is its own file: a Pi `reviewer` (Gemini 4 Neon) reviews the PR, and the Pi session posts one review in the same format as Claude Code's `/cr`. No subagent extension: roles run as Herdr panes, or one at a time as `pi -p` outside Herdr. |
 | `pi/themes/` | Soft Catppuccin-Macchiato palette for the Pi TUI (`macchiato`, active by default). |
 
 `CLAUDE.md` says `@SOUL.md`. Project `AGENTS.md` still wins in a repo.
@@ -161,7 +162,7 @@ Flags:
 - `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
 - `verify`: after review, runs `/verify` with the plan's acceptance criteria; failures go back to the worker once. Without it, a UI diff ends with a `/verify` hint.
 
-Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; a second fix round escalates to GLM 5.4 (`worker-glm`). Planner: Kimi K3.1 Pro in Pi; in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer: DeepSeek V4 Pro in Pi, Opus 5.5 medium in Claude Code.
+Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; a second fix round escalates to GLM 5.4 (`worker-glm`). Planner in Pi: Gemini 4 Neon through `bin/role-agent` (agy, then Cursor, then Kimi K3.1 Pro on OpenRouter); in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer in Pi: the same chain, ending at DeepSeek V4 Pro; Opus 5.5 medium in Claude Code.
 
 Sources: [Claude Code](.claude/commands/implement.md) · [Pi](pi/prompts/implement.md)
 
@@ -284,10 +285,10 @@ Commands and rules: [`.claude/workflow-panes.md`](.claude/workflow-panes.md). Ro
 | Role | Claude Code | Pi | Edits code |
 |---|---|---|---|
 | `scout` | DeepSeek V4.1 Flash (via `pi`) | same | no |
-| `planner` | Fable 5.2 or Opus 5.5, picked per task | Kimi K3.1 Pro (high) | no |
+| `planner` | Fable 5.2 or Opus 5.5, picked per task | Gemini 4 Neon high: agy, then Cursor, then Kimi K3.1 Pro | no |
 | `worker` | DeepSeek V4.1 Flash Nitro, high thinking (via `pi`). Runs only targeted tests for what it changed; CI runs the rest. | same | yes |
 | `worker-glm` | GLM 5.4 (via `pi`), `/implement`'s second fix round only | same | yes |
-| `reviewer` | Opus 5.5 (medium in `/implement`, high elsewhere) | DeepSeek V4 Pro (high) | no |
+| `reviewer` | Opus 5.5 (medium in `/implement`, high elsewhere) | Gemini 4 Neon high: agy, then Cursor, then DeepSeek V4 Pro | no |
 | `verifier` | DeepSeek V4.1 Flash Nitro (via `pi`) + ego-browser | same | no |
 | council members | Opus/Fable, DeepSeek V4 Pro, Kimi K3.1 Pro | GLM 5.4, DeepSeek V4 Pro, Kimi K3.1 Pro | no |
 
@@ -305,7 +306,7 @@ Same names and arguments on both platforms.
 /council should webhooks retry in the worker or the queue? # 3 planners in parallel panes, merged into one decision memo
 /council-review 42 comment                               # 3 blind reviewers in parallel panes, merged into one PR review
 /verify signup form shows the new error state           # verifier pane checks it in ego-browser, screenshots + PASS/FAIL
-/cr high 42                                               # Claude Code: built-in /code-review + --comment; Pi: DeepSeek V4 Pro reviewer. Both post ONE review
+/cr high 42                                               # Claude Code: built-in /code-review + --comment; Pi: Gemini 4 Neon reviewer. Both post ONE review
 /fix-pr-reviews 42 push                                  # scout -> planner -> worker -> main session approves -> commit, push, reply, resolve
 /debug 502 on POST /transfers after deploy             # scout -> planner (ranked hypotheses) -> worker (check, then fix)
 /test-gap                                                # reviewer finds untested changes -> worker writes tests only
