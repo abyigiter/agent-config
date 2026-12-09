@@ -1,5 +1,5 @@
 ---
-description: Scout gathers context, planner (Kimi K3.1 Pro) writes the implementation plan. No implementation
+description: Scout gathers context, planner (Gemini 4 Neon) writes the implementation plan. No implementation
 ---
 Follow `~/.claude/commands/scout-and-plan.md` exactly, reading `$ARGUMENTS` there as: $@
 

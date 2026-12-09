@@ -25,11 +25,12 @@ sys.exit(0 if (d.get("openrouter") or {}).get("key") else 1)' "$HOME/.pi/agent/a
 
 report() {
   say "Status"
-  for c in brew gh node claude pi herdr-app hc ego-browser hc-agent; do
+  for c in brew gh node claude pi agy herdr-app hc ego-browser hc-agent; do
     if has "$c"; then ok "$c"; else miss "$c"; fi
   done
   if has claude && claude auth status >/dev/null 2>&1; then ok "claude logged in"; else miss "claude login: claude auth login"; fi
   if has gh && gh auth status >/dev/null 2>&1; then ok "gh logged in"; else miss "gh login: gh auth login"; fi
+  if has agy && agy usage >/dev/null 2>&1; then ok "agy logged in (Pi planner/reviewer)"; else miss "Antigravity CLI (agy): install it and log in; Pi planner and reviewer run on it"; fi
   if pi_key_set; then ok "OpenRouter key in ~/.pi/agent/auth.json"; else miss "OpenRouter key: ./setup.sh asks for it"; fi
   [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] && grep -qs '.local/bin' "$HOME/.zprofile" "$HOME/.zshrc" \
     && ok "~/.local/bin on PATH" || miss "~/.local/bin on PATH in ~/.zprofile"
