@@ -1,0 +1,85 @@
+#!/usr/bin/env zsh
+# Run a read-only role (planner, reviewer) for Pi flows, first backend with quota wins:
+#   1. agy    Gemini 4 Neon (Antigravity CLI)   skipped when `agy usage` shows a Gemini limit at 0%
+#   2. cursor Gemini 4 Neon (Cursor CLI)        skipped when a tiny probe request fails
+#   3. pi     OpenRouter: planner Kimi K3.1 Pro, reviewer DeepSeek V4 Pro
+#   role-agent <role> [--level low|medium|high|xhigh] [--name <n>] [-- <task>]   interactive pane (hc-agent)
+#   role-agent <role> [--level ...] -p <task>                                    one shot; on failure tries the next backend
+# ROLE_AGENT_BACKEND=agy|cursor|pi forces one backend. The chosen one is printed to stderr.
+# The role prompt (~/.claude/agents/<role>.md, minus frontmatter) goes before the task on agy and
+# cursor (no system-prompt flag); pi gets it as --append-system-prompt. All three can run shell
+# commands, same reach as the Pi roles always had; the role prompt forbids edits.
+set -euo pipefail
+
+role="${1:?usage: role-agent <role> [--level l] [-p task | -- task]}"; shift
+def="$HOME/.claude/agents/$role.md"
+[[ -f "$def" ]] || { print -u2 "role-agent: no $def"; exit 2; }
+level=high mode=i task="" name="$role"
+while (( $# )); do
+  case "$1" in
+    --level) level="${2:?role-agent: --level needs a value}"; shift 2 ;;
+    --name) name="${2:?role-agent: --name needs a value}"; shift 2 ;;
+    -p) mode=p task="${2:?role-agent: -p needs a task}"; shift 2 ;;
+    --) task="${2:-}"; shift $(( $# < 2 ? $# : 2 )) ;;
+    *) print -u2 "role-agent: unknown arg $1"; exit 2 ;;
+  esac
+done
+[[ "$level" == (low|medium|high|xhigh) ]] || { print -u2 "role-agent: level is low|medium|high|xhigh"; exit 2; }
+case "$role" in
+  planner) or_model=moonshotai/kimi-k3.1-pro ;;
+  *) or_model=deepseek/deepseek-v4-pro-0813 ;;
+esac
+
+system="$(sed '1,/^---$/d' "$def")"
+prompt="$system
+
+# Task
+
+$task"
+# agy: reads, git, report writes under the temp dirs; its shell is not otherwise fenced.
+agy_settings='{"permissions":{"allow":["read_file","view_file","list_dir","grep_search","find_by_name","run_command(git *)","write_to_file(/tmp/**)","write_file(/tmp/**)","write_to_file(/private/tmp/**)","write_file(/private/tmp/**)","write_to_file(/var/folders/**)","write_file(/var/folders/**)","write_to_file(/private/var/folders/**)","write_file(/private/var/folders/**)"]}}'
+
+agy_ok() {
+  command -v agy >/dev/null || return 1
+  local u; u="$(agy usage 2>/dev/null)" || return 1
+  print -r -- "$u" | grep '^Gemini' | grep -q . || return 1
+  ! print -r -- "$u" | grep '^Gemini' | grep -qE $'\t0%\t'
+}
+cursor_ok() {
+  command -v cursor-agent >/dev/null || return 1
+  cursor-agent -p "Reply OK only." --model gemini-4-neon-low --trust 2>/dev/null | grep -q OK
+}
+
+run() {  # run <backend>: exec in pane mode, return the exit code in -p mode
+  local b="$1"
+  print -u2 "role-agent: $role on $b"
+  case "$b" in
+    agy)
+      local a=(agy --model "gemini-4-neon-$level" --settings "$agy_settings")
+      [[ "$mode" == p ]] && { "${a[@]}" -p "$prompt"; return; }
+      exec "${a[@]}" -i "$prompt" ;;
+    cursor)
+      local c=(cursor-agent --model "gemini-4-neon-$level" --force --trust)
+      [[ "$mode" == p ]] && { "${c[@]}" -p "$prompt"; return; }
+      exec "${c[@]}" "$prompt" ;;
+    pi)
+      local p=(pi --provider openrouter --model "$or_model" --thinking "$level" --tools read,grep,find,ls,bash,write --append-system-prompt "$system")
+      [[ "$mode" == p ]] && { "${p[@]}" -p "$task"; return; }
+      exec "${p[@]}" --name "$name" -- "$task" ;;
+  esac
+}
+
+if [[ -n "${ROLE_AGENT_BACKEND:-}" ]]; then
+  run "$ROLE_AGENT_BACKEND"; exit
+fi
+# Lazy: cursor is probed only when agy is out, so the usual path costs one `agy usage`.
+for b in agy cursor pi; do
+  case "$b" in
+    agy) agy_ok || { print -u2 "role-agent: agy unavailable or out of Gemini quota"; continue; } ;;
+    cursor) cursor_ok || { print -u2 "role-agent: cursor unavailable or out of quota"; continue; } ;;
+  esac
+  [[ "$mode" == i ]] && run "$b"
+  out="$(run "$b")" && [[ -n "$out" ]] && { print -r -- "$out"; exit 0; }
+  print -u2 "role-agent: $b failed, trying the next backend"
+done
+exit 1

@@ -25,7 +25,7 @@ git clone https://github.com/abyigiter/agent-config.git ~/agent-config
 3. `~/.local/bin` on your PATH, then `install.sh` to link this repo's config.
 4. Asks for your OpenRouter key (hidden input, or `OPENROUTER_API_KEY=... ./setup.sh`) and saves it to `~/.pi/agent/auth.json`, mode 600. Pi and every agent pane use it.
 5. Runs `claude auth login` and `gh auth login` if you're not logged in, then checks that Pi answers through OpenRouter.
-6. Checks the Antigravity CLI (`agy`). It does not install it: install it yourself and log in with your Google account. Pi's planner and reviewer run Gemini 4 Neon through it, outside OpenRouter.
+6. Checks the Antigravity CLI (`agy`) and the Cursor CLI (`cursor-agent`). It installs neither: install them and log in yourself. Pi's planner and reviewer run Gemini 4 Neon on agy, then on Cursor when agy is out of quota, then on OpenRouter. Both are outside OpenRouter's ZDR policy.
 
 Left by hand: [ego lite](https://lite.ego.app/) for `/verify` (its onboarding adds `ego-browser`), and machine-local MCP config. `./setup.sh --check` prints what's installed and logged in, changing nothing.
 
@@ -162,7 +162,7 @@ Flags:
 - `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
 - `verify`: after review, runs `/verify` with the plan's acceptance criteria; failures go back to the worker once. Without it, a UI diff ends with a `/verify` hint.
 
-Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; a second fix round escalates to GLM 5.4 (`worker-glm`). Planner: Gemini 4 Neon (Antigravity CLI, `bin/agy-agent`) in Pi; in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer: Gemini 4 Neon in Pi, Opus 5.5 medium in Claude Code.
+Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; a second fix round escalates to GLM 5.4 (`worker-glm`). Planner in Pi: Gemini 4 Neon through `bin/role-agent` (agy, then Cursor, then Kimi K3.1 Pro on OpenRouter); in Claude Code the session picks Fable (large or ambiguous) or Opus (small or scoped). Reviewer in Pi: the same chain, ending at DeepSeek V4 Pro; Opus 5.5 medium in Claude Code.
 
 Sources: [Claude Code](.claude/commands/implement.md) · [Pi](pi/prompts/implement.md)
 
@@ -285,10 +285,10 @@ Commands and rules: [`.claude/workflow-panes.md`](.claude/workflow-panes.md). Ro
 | Role | Claude Code | Pi | Edits code |
 |---|---|---|---|
 | `scout` | DeepSeek V4.1 Flash (via `pi`) | same | no |
-| `planner` | Fable 5.2 or Opus 5.5, picked per task | Gemini 4 Neon high (Antigravity CLI) | no |
+| `planner` | Fable 5.2 or Opus 5.5, picked per task | Gemini 4 Neon high: agy, then Cursor, then Kimi K3.1 Pro | no |
 | `worker` | DeepSeek V4.1 Flash Nitro, high thinking (via `pi`). Runs only targeted tests for what it changed; CI runs the rest. | same | yes |
 | `worker-glm` | GLM 5.4 (via `pi`), `/implement`'s second fix round only | same | yes |
-| `reviewer` | Opus 5.5 (medium in `/implement`, high elsewhere) | Gemini 4 Neon high (Antigravity CLI) | no |
+| `reviewer` | Opus 5.5 (medium in `/implement`, high elsewhere) | Gemini 4 Neon high: agy, then Cursor, then DeepSeek V4 Pro | no |
 | `verifier` | DeepSeek V4.1 Flash Nitro (via `pi`) + ego-browser | same | no |
 | council members | Opus/Fable, DeepSeek V4 Pro, Kimi K3.1 Pro | GLM 5.4, DeepSeek V4 Pro, Kimi K3.1 Pro | no |
 

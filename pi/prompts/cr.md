@@ -1,5 +1,5 @@
 ---
-description: "Code review with Pi agents: reviewer (Gemini 4 Neon via Antigravity CLI) reviews the PR, the main session posts ONE review with inline comments. Args: [level] <PR>, level low|medium|high|xhigh (default high)."
+description: "Code review with Pi agents: reviewer (Gemini 4 Neon via agy, then Cursor, then DeepSeek V4 Pro) reviews the PR, the main session posts ONE review with inline comments. Args: [level] <PR>, level low|medium|high|xhigh (default high)."
 ---
 Review and post on PR: $@
 
