@@ -254,7 +254,7 @@ Sources: debug ([Claude Code](.claude/commands/debug.md) · [Pi](pi/prompts/debu
 
 ## Herdr panes
 
-Inside the [Herdr](https://herdr.dev) desktop app (`HC_TERMINAL_ID` is set), every workflow (including `/cr`) runs each role as a live pane in the current tab through `bin/hc-agent`, instead of as a hidden subagent. You can watch every role work and type into its pane to steer it. Outside Herdr, it falls back to subagents. The rules and per-platform commands live in one file, [`.claude/workflow-panes.md`](.claude/workflow-panes.md), which every workflow reads.
+Inside the [Herdr](https://herdr.dev) desktop app (`HC_TERMINAL_ID` is set), every workflow (including `/cr`) runs each role as a live pane in the current tab through `bin/hc-agent`, instead of as a hidden subagent. You can watch every role work and type into its pane to steer it. Outside Herdr, it falls back to subagents. The rules and per-platform commands live in one file, [`.claude/workflow-panes.md`](.claude/workflow-panes.md), which every workflow reads. Outside a workflow, asking for panes ("fix these 10 bugs in panes") loads the [`panes`](skills/panes/SKILL.md) skill: it groups the tasks by the files they touch, runs up to 4 worker panes at once, then one reviewer pane on the whole diff.
 
 ```text
 ┌────────────┬────────────┐
