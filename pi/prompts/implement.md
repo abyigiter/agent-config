@@ -1,5 +1,5 @@
 ---
-description: "Scout (DeepSeek V4.1 Flash) gathers context, planner (Gemini 4 Neon) writes the plan, worker (DeepSeek Flash Nitro) implements, reviewer (Gemini 4 Neon) reviews blind, worker fixes (max 2 rounds). `council`: 3 planners; `verify`: browser check"
+description: "Scout (DeepSeek V4.1 Flash) gathers context, planner (GPT-6.3 Astra) writes the plan, worker (DeepSeek Flash Nitro) implements, reviewer (Gemini 4 Neon) reviews blind, worker fixes (max 2 rounds). `council`: 3 planners; `verify`: browser check"
 ---
 Follow `~/.claude/commands/implement.md` exactly, reading `$ARGUMENTS` there as: $@
 

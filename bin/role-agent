@@ -1,17 +1,24 @@
 #!/usr/bin/env zsh
 # Run a read-only role (planner, reviewer) for Pi flows, first backend with quota wins:
-#   1. agy    Gemini 4 Neon (Antigravity CLI)   skipped when `agy usage` shows a Gemini limit at 0%
-#   2. cursor Gemini 4 Neon (Cursor CLI)        skipped when a tiny probe request fails
-#   3. pi     OpenRouter: planner Kimi K3.1 Pro, reviewer DeepSeek V4 Pro
+#   codex  GPT-6.3 Astra (Codex CLI)            planner only; skipped when it fails (no probe)
+#   agy    Gemini 4 Neon (Antigravity CLI)      skipped when `agy usage` shows a Gemini limit at 0%
+#   cursor Gemini 4 Neon (Cursor CLI)           skipped when a tiny probe request fails
+#   pi     OpenRouter: planner Kimi K3.1 Pro, reviewer DeepSeek V4 Pro
+# Chains: planner codex agy cursor pi; reviewer agy cursor pi.
 #   role-agent <role> [--level low|medium|high|xhigh] [--name <n>] [-- <task>]   interactive pane (hc-agent)
 #   role-agent <role> [--level ...] -p <task>                                    one shot; on failure tries the next backend
-# ROLE_AGENT_BACKEND=agy|cursor|pi forces one backend. The chosen one is printed to stderr.
-# The role prompt (~/.claude/agents/<role>.md, minus frontmatter) goes before the task on agy and
-# cursor (no system-prompt flag); pi gets it as --append-system-prompt. All three can run shell
-# commands, same reach as the Pi roles always had; the role prompt forbids edits.
+# ROLE_AGENT_BACKEND="<b> [<b>...]" sets the chain; one backend is forced, without the quota check.
+# ROLE_AGENT_OR_MODEL overrides the pi model (council seats use it to fall back to a model not already seated).
+# The chosen backend is printed to stderr.
+# The role prompt (~/.claude/agents/<role>.md, minus frontmatter) goes before the task on codex, agy and
+# cursor (no system-prompt flag); pi gets it as --append-system-prompt. agy, cursor and pi can run shell
+# commands, same reach as the Pi roles always had; the role prompt forbids edits. codex runs in its
+# read-only sandbox and cannot write files: its final message is the report (pane mode needs
+# HC_AGENT_OUT from hc-agent, else codex is skipped).
 set -euo pipefail
 
 role="${1:?usage: role-agent <role> [--level l] [-p task | -- task]}"; shift
+[[ "$role" =~ '^[a-z][a-z0-9_-]{0,31}$' ]] || { print -u2 "role-agent: role is lowercase letters, digits, - and _"; exit 2; }
 def="$HOME/.claude/agents/$role.md"
 [[ -f "$def" ]] || { print -u2 "role-agent: no $def"; exit 2; }
 level=high mode=i task="" name="$role"
@@ -20,15 +27,17 @@ while (( $# )); do
     --level) level="${2:?role-agent: --level needs a value}"; shift 2 ;;
     --name) name="${2:?role-agent: --name needs a value}"; shift 2 ;;
     -p) mode=p task="${2:?role-agent: -p needs a task}"; shift 2 ;;
-    --) task="${2:-}"; shift $(( $# < 2 ? $# : 2 )) ;;
+    --) shift; task="$*"; break ;;
     *) print -u2 "role-agent: unknown arg $1"; exit 2 ;;
   esac
 done
 [[ "$level" == (low|medium|high|xhigh) ]] || { print -u2 "role-agent: level is low|medium|high|xhigh"; exit 2; }
 case "$role" in
-  planner) or_model=moonshotai/kimi-k3.1-pro ;;
-  *) or_model=deepseek/deepseek-v4-pro-0813 ;;
+  planner) or_model=moonshotai/kimi-k3.1-pro chain=(codex agy cursor pi) ;;
+  *) or_model=deepseek/deepseek-v4-pro-0813 chain=(agy cursor pi) ;;
 esac
+or_model="${ROLE_AGENT_OR_MODEL:-$or_model}"
+[[ -n "${ROLE_AGENT_BACKEND:-}" ]] && chain=(${=ROLE_AGENT_BACKEND})
 
 system="$(sed '1,/^---$/d' "$def")"
 prompt="$system
@@ -36,8 +45,12 @@ prompt="$system
 # Task
 
 $task"
-# agy: reads, git, report writes under the temp dirs; its shell is not otherwise fenced.
-agy_settings='{"permissions":{"allow":["read_file","view_file","list_dir","grep_search","find_by_name","run_command(git *)","write_to_file(/tmp/**)","write_file(/tmp/**)","write_to_file(/private/tmp/**)","write_file(/private/tmp/**)","write_to_file(/var/folders/**)","write_file(/var/folders/**)","write_to_file(/private/var/folders/**)","write_file(/private/var/folders/**)"]}}'
+# agy: reads, read-only git, report writes under the temp dirs; its shell is not otherwise fenced.
+# Not `git *`: that would allow reset, push and `git -c alias.x='!cmd'`.
+agy_git=""
+for g in diff show log status rev-parse blame ls-files; do agy_git+="\"run_command(git $g)\",\"run_command(git $g *)\","; done
+agy_settings="{\"permissions\":{\"allow\":[\"read_file\",\"view_file\",\"list_dir\",\"grep_search\",\"find_by_name\",$agy_git\"write_to_file(/tmp/**)\",\"write_file(/tmp/**)\",\"write_to_file(/private/tmp/**)\",\"write_file(/private/tmp/**)\",\"write_to_file(/var/folders/**)\",\"write_file(/var/folders/**)\",\"write_to_file(/private/var/folders/**)\",\"write_file(/private/var/folders/**)\"]}}"
+codex_model="${ROLE_AGENT_CODEX_MODEL:-gpt-6.3-astra}"
 
 agy_ok() {
   command -v agy >/dev/null || return 1
@@ -47,39 +60,70 @@ agy_ok() {
 }
 cursor_ok() {
   command -v cursor-agent >/dev/null || return 1
-  cursor-agent -p "Reply OK only." --model gemini-4-neon-low --trust 2>/dev/null | grep -q OK
+  cursor-agent -p "Reply OK only." --model gemini-4-neon-low --trust </dev/null 2>/dev/null | grep -q OK
+}
+# No quota probe for codex (a probe costs a request): the real run failing moves on to the next backend.
+codex_ok() { command -v codex >/dev/null && [[ "$mode" == p || -n "${HC_AGENT_OUT:-}" ]]; }
+
+run_codex() {  # final message to stdout (-p) or atomically to $HC_AGENT_OUT (pane)
+  [[ "$mode" == p || -n "${HC_AGENT_OUT:-}" ]] || { print -u2 "role-agent: codex in a pane needs HC_AGENT_OUT (start it with hc-agent)"; return 1; }
+  local f; f="$(mktemp "${TMPDIR:-/tmp}/role-agent-codex.XXXXXX")"
+  local p="$prompt
+
+You run in a read-only sandbox and cannot write files, including any report file named above: your final message is saved there for you. Make your final message the complete report. Do not spawn subagents."
+  local c=(codex exec -m "$codex_model" -s read-only --ephemeral --ignore-user-config --skip-git-repo-check
+    --disable multi_agent --disable hooks --disable apps --disable memories
+    -c approval_policy='"never"' -c "model_reasoning_effort=\"$level\"" -o "$f" "$p") ok=1
+  if [[ "$mode" == p ]]; then
+    # Progress is noise on success; show its tail only when the run fails.
+    "${c[@]}" </dev/null >/dev/null 2>"$f.log" && [[ -s "$f" ]] && cat "$f" && ok=0
+    (( ok )) && tail -5 "$f.log" >&2
+    rm -f "$f.log"
+  else
+    "${c[@]}" </dev/null && [[ -s "$f" ]] && mv "$f" "$HC_AGENT_OUT" && ok=0
+  fi
+  rm -f "$f"
+  return $ok
 }
 
-run() {  # run <backend>: exec in pane mode, return the exit code in -p mode
+run() {  # run <backend>: exec in pane mode (codex returns, to allow fallback), return the exit code in -p mode
   local b="$1"
   print -u2 "role-agent: $role on $b"
   case "$b" in
+    codex) run_codex ;;
     agy)
       local a=(agy --model "gemini-4-neon-$level" --settings "$agy_settings")
-      [[ "$mode" == p ]] && { "${a[@]}" -p "$prompt"; return; }
+      [[ "$mode" == p ]] && { "${a[@]}" -p "$prompt" </dev/null; return; }
       exec "${a[@]}" -i "$prompt" ;;
     cursor)
       local c=(cursor-agent --model "gemini-4-neon-$level" --force --trust)
-      [[ "$mode" == p ]] && { "${c[@]}" -p "$prompt"; return; }
+      [[ "$mode" == p ]] && { "${c[@]}" -p "$prompt" </dev/null; return; }
       exec "${c[@]}" "$prompt" ;;
     pi)
       local p=(pi --provider openrouter --model "$or_model" --thinking "$level" --tools read,grep,find,ls,bash,write --append-system-prompt "$system")
-      [[ "$mode" == p ]] && { "${p[@]}" -p "$task"; return; }
+      [[ "$mode" == p ]] && { "${p[@]}" -p "$task" </dev/null; return; }
       exec "${p[@]}" --name "$name" -- "$task" ;;
+    *) print -u2 "role-agent: unknown backend $b (codex|agy|cursor|pi)"; return 2 ;;
   esac
 }
 
-if [[ -n "${ROLE_AGENT_BACKEND:-}" ]]; then
-  run "$ROLE_AGENT_BACKEND"; exit
+if (( ${#chain} == 1 )); then
+  run "${chain[1]}"; exit
 fi
-# Lazy: cursor is probed only when agy is out, so the usual path costs one `agy usage`.
-for b in agy cursor pi; do
+# Lazy: each check runs only when the backends before it are out, so the usual path costs little.
+for b in "${chain[@]}"; do
   case "$b" in
+    codex) codex_ok || { print -u2 "role-agent: codex not installed or no report path"; continue; } ;;
     agy) agy_ok || { print -u2 "role-agent: agy unavailable or out of Gemini quota"; continue; } ;;
     cursor) cursor_ok || { print -u2 "role-agent: cursor unavailable or out of quota"; continue; } ;;
   esac
-  [[ "$mode" == i ]] && run "$b"
-  out="$(run "$b")" && [[ -n "$out" ]] && { print -r -- "$out"; exit 0; }
+  if [[ "$mode" == i ]]; then
+    run "$b" && exit 0
+  else
+    # agy exits 0 with this line when a tool was denied: that is a failure, not a report.
+    out="$(run "$b")" && [[ -n "$out" ]] && ! print -r -- "$out" | grep -q '^jetski: no output produced' \
+      && { print -r -- "$out"; exit 0; }
+  fi
   print -u2 "role-agent: $b failed, trying the next backend"
 done
 exit 1
