@@ -55,6 +55,7 @@ skills=(
   lean-tests
   less-code
   message
+  panes
   performance
   react
   vercel-react-best-practices

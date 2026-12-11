@@ -68,3 +68,4 @@ Off only if I say "stop adhd mode" or "normal mode".
 
 - Prefer project-local skills over global ones. Canonical dir: `~/.agents/skills/`. Load only the skill matching the task.
 - Slack, email, or GitHub replies I will paste: follow `~/.agents/skills/message/SKILL.md`.
+- "Pane(s)", Herdr, or fanning tasks out to agents, outside a workflow: follow `~/.agents/skills/panes/SKILL.md`. A pane is an `hc-agent` pane, never a background shell job.

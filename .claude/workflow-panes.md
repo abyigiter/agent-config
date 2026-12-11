@@ -1,6 +1,6 @@
 # Workflow panes (Herdr)
 
-Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its roles through these rules.
+Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its roles through these rules. Ad-hoc pane requests outside a workflow ("fix these bugs in panes") use them too, through the `panes` skill.
 
 ## Mode
 
