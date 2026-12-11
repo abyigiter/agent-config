@@ -80,7 +80,14 @@ You run in a read-only sandbox and cannot write files, including any report file
     (( ok )) && tail -5 "$f.log" >&2
     rm -f "$f.log"
   else
-    "${c[@]}" </dev/null && [[ -s "$f" ]] && mv "$f" "$HC_AGENT_OUT" && ok=0
+    # Keep the pane open so the run can be read. Relabel it first (before the report lands, so
+    # hc-agent never sees it free): a pane sitting at a prompt must not be sent the next task.
+    if "${c[@]}" </dev/null && [[ -s "$f" ]]; then
+      hc label "$HC_TERMINAL_ID" "hc-agent.role=$name-done" >/dev/null 2>&1 || true
+      mv "$f" "$HC_AGENT_OUT" && ok=0
+      print "\n--- report saved to $HC_AGENT_OUT. Pane kept for reading; Enter closes it. ---"
+      read -r _ || true
+    fi
   fi
   rm -f "$f"
   return $ok
