@@ -28,14 +28,14 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 | Role | Claude Code | Pi |
 |---|---|---|
 | scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash --thinking high --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/scout.md)"` | same |
-| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `role-agent planner` (Gemini 4 Neon high; falls back to Kimi K3.1 Pro) |
+| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `role-agent planner` (GPT-6.3 Astra high; then Gemini 4 Neon, then Kimi K3.1 Pro) |
 | worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` | same |
 | worker-glm (escalation) | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` | same |
 | reviewer | `claude --model opus --effort <medium\|high> --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `role-agent reviewer [--level low\|medium\|high\|xhigh]` (Gemini 4 Neon, default high; falls back to DeepSeek V4 Pro) |
 | cr | `claude --permission-mode auto` (runs `/cr` itself) | not used: Pi's `/cr` runs `reviewer` and posts the review itself |
 | verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
 
-Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. `role-agent` (`bin/role-agent`) picks the first backend with quota: Gemini 4 Neon on the Antigravity CLI (`agy usage` not at 0%), then Gemini 4 Neon on the Cursor CLI (a tiny probe passes), then the OpenRouter model in pi. It prints the backend it chose. One-shot form: `role-agent <role> -p "<task>"`, which also moves to the next backend when one fails mid-run. To force a backend in a pane, put it in the command: `env ROLE_AGENT_BACKEND=agy|cursor|pi role-agent ...` (panes do not inherit your shell env). Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
+Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. `role-agent` (`bin/role-agent`) picks the first backend with quota. Planner only: GPT-6.3 Astra on the Codex CLI (read-only sandbox; its final message becomes the report, so in a pane it exits when done; no probe, a failed run moves on). Then, for both roles: Gemini 4 Neon on the Antigravity CLI (`agy usage` not at 0%), Gemini 4 Neon on the Cursor CLI (a tiny probe passes), and last the OpenRouter model in pi. It prints the backend it chose and moves to the next one when a run fails, in a pane too for Codex. One-shot form: `role-agent <role> -p "<task>"`. To set the chain in a pane, put it in the command: `env ROLE_AGENT_BACKEND="codex pi" role-agent ...` (panes do not inherit your shell env); one backend forces it without the quota check. `ROLE_AGENT_OR_MODEL` swaps the pi model. Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
 
 ## Checks the worker runs
 
@@ -55,11 +55,13 @@ A council runs 3 members of one role (`planner` or `reviewer`) on different mode
 
 | Member | Claude Code | Pi |
 |---|---|---|
-| 1 | `opus`: the Claude command for the role above (planner: `--model fable`) | `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` |
-| 2 | `deepseek`: `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
+| 1 | `opus`: the Claude command for the role above (planner: `--model fable`) | reviewer: `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"`. planner: `astra`: `env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 role-agent planner` |
+| 2 | `deepseek`: `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | reviewer: same. planner: `neon`: `env ROLE_AGENT_BACKEND="agy cursor pi" ROLE_AGENT_OR_MODEL=z-ai/glm-5.4 role-agent planner` |
 | 3 | `kimi`: `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
 
-Role prompt: `~/.claude/agents/reviewer.md` for reviewers, `~/.claude/agents/planner.md` for planners, on both platforms. Pi has no Claude member, on purpose.
+Pi planner council: Astra, Neon, Kimi, three model families. When Codex or both Gemini CLIs are out of quota, that seat falls back to a model no other seat has (DeepSeek V4 Pro, GLM 5.4), so the council stays three different models. Pi reviewer council stays GLM, DeepSeek, Kimi; Astra is not a reviewer (it lost the review test).
+
+Role prompt: `~/.claude/agents/reviewer.md` for reviewers, `~/.claude/agents/planner.md` for planners, on both platforms. Pi has no Claude member, on purpose; Astra is the one GPT model in Pi flows, planner only.
 
 Run all 3 from ONE bash call, `--fresh` each, so they work at the same time: `hc-agent --fresh <role>-<m1> <prompt> <out1> -- <cmd1> >/dev/null & p1=$!; ` (same for 2 and 3), then `for p in $p1 $p2 $p3; do wait $p; echo "exit $?"; done`. Every member gets the same prompt file. In Claude Code use `run_in_background` and wait for it; then read the 3 out files. `hc-agent` serializes pane placement, so the grid stays tidy. A member that fails or times out is reported and the council goes on with the others; fewer than 2 reports is a failure.
 

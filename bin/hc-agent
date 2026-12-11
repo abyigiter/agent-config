@@ -99,9 +99,10 @@ for s in json.load(sys.stdin)["spaces"]:
 
   # pane.split has no folder argument: cd inside the pane, then exec the agent.
   # HC_AGENT_ROLE marks the pane so workflows run inside it don't open more panes.
+  # HC_AGENT_OUT is for agents that cannot write files themselves (role-agent's codex saves its final message there).
   # --name (pi and claude) sets the terminal title, which the Herdr sidebar shows.
   argv="$(python3 -c 'import sys, json; print(json.dumps(sys.argv[1:]))' \
-    zsh -c 'cd "$1" && export HC_AGENT_ROLE="$2" && shift 2 && exec "$@"' _ "$PWD" "$role" "$@" --name "$role" -- "$prompt")"
+    zsh -c 'cd "$1" && export HC_AGENT_ROLE="$2" HC_AGENT_OUT="$3" && shift 3 && exec "$@"' _ "$PWD" "$role" "$out" "$@" --name "$role" -- "$prompt")"
   read -r new_pane t <<<"$(herdr-app do pane.split "{\"direction\":\"$place\",\"pane\":\"$pane\",\"argv\":$argv}" \
     | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
   hc label "$t" "hc-agent.role=$role" >/dev/null
@@ -119,6 +120,8 @@ deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} )) since=$SECONDS idle=0 nudged
 until [[ -s "$out" ]]; do
   read -r state agent <<<"$(status)"
   if [[ "$state" != live ]]; then
+    # One-shot agents (codex exec) write the report and exit: it may have landed after the check above.
+    [[ -s "$out" ]] && break
     print -u2 "hc-agent: $t exited before writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
   fi
   # Idle with no report (after a 20s start grace): remind once, then fail so the operator hears about it.
