@@ -101,8 +101,8 @@ ln -sfn "$repo_dir/pi/models.json" "$HOME/.pi/agent/models.json"
 mkdir -p "$HOME/.pi/agent/prompts"
 ln -sfn "$repo_dir/pi/prompts/"*.md "$HOME/.pi/agent/prompts/"
 
-# Drop links into this repo whose target was removed (renamed or deleted workflows, agents, extensions).
-for l in "$HOME"/.pi/agent/{agents,prompts,extensions}/*(N@) "$HOME"/.claude/{agents,commands}/*(N@); do
+# Drop links into this repo whose target was removed (renamed or deleted workflows, agents, extensions, skills).
+for l in "$HOME"/.pi/agent/{agents,prompts,extensions}/*(N@) "$HOME"/.claude/{agents,commands}/*(N@) "$HOME"/{.agents,.claude,.codex}/skills/*(N@); do
   [[ ! -e "$l" && "$(readlink "$l")" == "$repo_dir"/* ]] && rm -f "$l"
 done
 # Pi already loads ~/AGENTS.md via the cwd chain; a ~/.pi/agent/AGENTS.md copy would double-load.

@@ -1,13 +1,11 @@
 ---
 name: fix-pr-comments
 description: >-
-  Address GitHub review comments on the user's PR as the author. Use when the
-  user says check review, check PR comments, check reviews on PR N, fix
-  feedback, address nits, bot comments, Claude review, Copilot, or
-  pastes a teammate/bot review thread. Read every human and bot comment. Always
-  fix easy nits and easy test gaps. Do not defer small work. New follow-up
-  commit (no amend), scoped Make, no CI polling. Do not use for posting a
-  review (/code-review) or for new feature work.
+  Addresses GitHub review comments on the user's own PR as its author. Use when
+  the user asks to check or fix PR review feedback, nits, or bot comments
+  (Claude, Copilot), or pastes a review thread. Reads every human and bot
+  comment, fixes easy items now, adds a follow-up commit. Not for posting a
+  review (/code-review) or new feature work.
 ---
 
 # Fix PR comments

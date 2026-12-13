@@ -1,13 +1,11 @@
 ---
 name: message
 description: >-
-  Draft Slack, email, GitHub, or Linear replies in Bugra's voice for copy-paste.
-  Use when he asks for a reply, message, Slack draft, "write this", "what should
-  I say", or pastes a thread and wants an answer. Always wrap the draft in a
-  markdown fence. Slack is chat-typed, not email. No em dashes. Speak as if the
-  other person is more senior. Do not use for how the agent talks to Bugra, for
-  posting a GitHub review (/code-review), or for fixing review comments
-  (fix-pr-comments).
+  Drafts Slack, email, GitHub, or Linear replies in Bugra's voice, for
+  copy-paste. Use when the user asks for a reply, message, or Slack draft, asks
+  "what should I say", or pastes a thread and wants an answer. Not for how the
+  agent talks to Bugra, posting a GitHub review (/code-review), or fixing review
+  comments (fix-pr-comments).
 ---
 
 # Message

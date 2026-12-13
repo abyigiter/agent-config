@@ -1,7 +1,7 @@
 interface:
   display_name: "ADHD Output"
-  short_description: "Always-on action-first ADHD output"
-  default_prompt: "Use $adhd-output as the default output shape for every reply."
+  short_description: "Exceptions to the always-on ADHD output rules"
+  default_prompt: "Use $adhd-output when this reply needs an exception to the ADHD output shape."
 
 policy:
   allow_implicit_invocation: true

@@ -1,12 +1,11 @@
 ---
 name: panes
 description: >-
-  Run agents in Herdr panes for ad-hoc work outside a workflow. Use whenever the
-  user says pane, panes, "in panes", Herdr, "parallel agents", or asks to fan out
-  several bugs, fixes or tasks to agents, without naming /implement or another
-  workflow. A pane means an hc-agent pane, never a background shell job, tmux or
-  a subagent. Do not use inside a workflow command (it already follows
-  ~/.claude/workflow-panes.md) or when HC_AGENT_ROLE is set (no nested panes).
+  Runs agents in Herdr panes for ad-hoc work outside a workflow. Use when the
+  user says pane(s), Herdr, or "parallel agents", or asks to fan several tasks
+  out to agents without naming a workflow. A pane is an hc-agent pane, never a
+  background job, tmux, or subagent. Not inside a workflow command, and not when
+  HC_AGENT_ROLE is set (no nested panes).
 ---
 
 # Panes
