@@ -26,6 +26,12 @@ mkdir -p "$HOME/.local/bin"
 ln -sfn "$repo_dir/bin/hc-agent" "$HOME/.local/bin/hc-agent"
 ln -sfn "$repo_dir/bin/hc-grid" "$HOME/.local/bin/hc-grid"
 ln -sfn "$repo_dir/bin/role-agent" "$HOME/.local/bin/role-agent"
+ln -sfn "$repo_dir/bin/agent-state" "$HOME/.local/bin/agent-state"
+# Per-repo workflow state and memory live here, never inside a repo.
+mkdir -p "$HOME/.agents/repos"
+if git -C "$HOME/.agents/repos" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  print -u2 "install.sh: ~/.agents is inside a git work tree; agent-state refuses to write there"
+fi
 mkdir -p "$HOME/.claude/agents" "$HOME/.claude/commands"
 ln -sfn "$repo_dir/.claude/agents/"*.md "$HOME/.claude/agents/"
 ln -sfn "$repo_dir/.claude/commands/"*.md "$HOME/.claude/commands/"

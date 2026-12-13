@@ -4,7 +4,7 @@ argument-hint: <question, design choice, or task to plan>
 ---
 Council on: $ARGUMENTS
 
-Read `~/.claude/workflow-panes.md` first and follow its Council section (role `planner`, members `opus` (runs Fable), `deepseek`, `kimi`). Workflow name for file names: `council`. `/implement` calls this for its plan step; then the question is the task, and the context is the scout's output plus settled decisions.
+Read `~/.claude/workflow-panes.md` first and follow its Council section (role `planner`, members `opus` (runs Fable), `deepseek`, `kimi`). Workflow name: `council`. `/implement` calls this for its plan step; then the question is the task, and the context is the scout's output plus settled decisions.
 
 1. If the question is trivial or already settled, answer it directly and stop. Say why in one line.
 2. Gather context once, so all members start from the same facts: the scout's output if called from `/implement`, otherwise run `scout` on the code the question touches. Skip the scout for questions that need no code.
@@ -14,6 +14,6 @@ Read `~/.claude/workflow-panes.md` first and follow its Council section (role `p
    - Where all agree: state it once.
    - Where they differ: name each side, which members took it, and your pick with the reason (code facts beat opinions; check them).
    - Points only one member raised: keep them only if you confirm them.
-   - Output: from `/implement`, ONE implementation plan with acceptance criteria (the union, deduped), written to `<scratchpad>/implement-plan.md`. Standalone, a decision memo: Recommendation, Why, Plan, Acceptance criteria (if code), Risks, Rejected options, Who said what.
+   - Output: from `/implement`, ONE implementation plan with acceptance criteria (the union, deduped), written to `<dir>/plan.md`. Standalone, a decision memo: Recommendation, Why, Plan, Acceptance criteria (if code), Risks, Rejected options, Who said what.
 
 Return the merged plan or memo. Do not implement anything.

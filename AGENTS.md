@@ -57,6 +57,7 @@ Full rules: `~/.claude/SOUL.md`. Short form for harnesses that do not load it: f
 
 - Web apps: always `pnpm`, project-level commands (`pnpm --filter <package>`).
 - Check the Makefile before running test, lint, build, or generate.
+- Repo memory lives outside the repo: `agent-state memory` prints this repo's `memory.md`. Read it before non-trivial work. Never write notes, state or memory into a repo.
 - Don't run destructive commands (`rm`, `git reset`, force-push, mass rewrites) without explicit approval.
 
 ## Skills
