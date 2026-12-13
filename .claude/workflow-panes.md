@@ -6,21 +6,22 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 
 - If `HC_TERMINAL_ID` is set, run every role as a live pane in this tab with `hc-agent`, so I can watch and steer it.
 - `hc-agent` exits 3 when not in Herdr, or when called from inside an agent pane (`HC_AGENT_ROLE` set; no nested panes). Then use the fallback below.
+- Exit 4 means the agent is blocked on a question or permission prompt (or errored). Its pane stays open and nothing was sent to it. Tell me what it asks; never answer for it or start the role again until I have.
 - Any other non-zero exit is a failure: report it with the printed screen. Never silently fall back.
 
 ## Running a role
 
 1. Write the role's full task (the same content a subagent would get) to `<dir>/<workflow>-<role>-prompt.md`. `<dir>`: the session scratchpad in Claude Code, `/tmp` in Pi.
 2. Run `hc-agent [--fresh] <role> <dir>/<workflow>-<role>-prompt.md <dir>/<workflow>-<role>-out.md -- <command>` from the repo root. Its stdout is the role's report.
-3. Use timeout 600000, or `run_in_background` for the worker and anything likely to run past 10 minutes.
+3. `hc-agent` waits up to `HC_AGENT_TIMEOUT` (60 minutes), so every role can outlast a 10 minute tool timeout, and a caller that times out first leaves the pane running with nobody waiting. Claude Code: `run_in_background` for every role, then wait for the notification. Pi: set the bash call's timeout to at least `HC_AGENT_TIMEOUT`.
 
 ## Pane rules
 
-- Panes stay open after reporting. A later call with the same role sends the new task into that pane with its context intact.
+- Worker panes (`worker`, `worker-glm`, `worker-<n>`), the reviewer and any other role stay open after reporting. A later call with the same role sends the new task into that pane with its context intact. Scout and planner panes (council planners too: `planner-<member>`) close themselves right after their report is in and the grid is redone; the roles that do are `HC_AGENT_CLOSE_DONE` (default `scout planner`, each also matching `<role>-*`).
 - Pass `--fresh` on each role's first call in a run (replaces a pane left from an earlier run) and on every reviewer call (it reviews blind). Fix rounds and my follow-ups after the run reuse the pane.
-- Never close panes yourself. I close them, or ask you to run `hc-agent close <role>` / `hc-agent close --all`.
+- Never close panes yourself. I close them, or ask you to run `hc-agent close <role>` / `hc-agent close --all` (the end-of-run cleanup: say the run is done and the panes are still open, I decide).
 - Placement is automatic (`hc-grid`): an even grid, this pane top-left, agents row by row oldest first. 2x2 up to 4 panes, 3 columns at 5-9, 4 at 10-16. Adding a column rebuilds the grid only while this tab is on screen; otherwise new panes stack in the current columns. `--place right|down` and `--of <terminal>` (before the role) override it, e.g. for parallel scouts.
-- If an agent goes idle without writing its report, `hc-agent` reminds it once, then exits 1 with its screen: a failure, not a hang.
+- If an agent goes idle without writing its report, `hc-agent` reminds it once, then exits 1 with its screen: a failure, not a hang. A blocked agent is never reminded: exit 4, see Mode.
 - `hc-agent` tells each agent its time budget (`HC_AGENT_TIMEOUT`, default 60 minutes) and asks it to end the report with `Blocked: none` or `Blocked: <reason>`. A real blocker is echoed as `hc-agent: <role> Blocked: ...`: deal with it (fix the environment, answer the question, or tell me) before moving on, instead of treating the report as complete.
 
 ## Commands
@@ -35,7 +36,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 | cr | `claude --permission-mode auto` (runs `/cr` itself) | not used: Pi's `/cr` runs `reviewer` and posts the review itself |
 | verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
 
-Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. `role-agent` (`bin/role-agent`) picks the first backend with quota. Planner only: GPT-6.3 Astra on the Codex CLI (read-only sandbox; its final message becomes the report; in a pane it stays open for reading, relabeled `<role>-done` so it is never sent another task, and the next call opens a new pane; no probe, a failed run moves on). Then, for both roles: Gemini 4 Neon on the Antigravity CLI (`agy usage` not at 0%), Gemini 4 Neon on the Cursor CLI (a tiny probe passes), and last the OpenRouter model in pi. It prints the backend it chose and moves to the next one when a run fails, in a pane too for Codex. One-shot form: `role-agent <role> -p "<task>"`. To set the chain in a pane, put it in the command: `env ROLE_AGENT_BACKEND="codex pi" role-agent ...` (panes do not inherit your shell env); one backend forces it without the quota check. `ROLE_AGENT_OR_MODEL` swaps the pi model. Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
+Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. `role-agent` (`bin/role-agent`) picks the first backend with quota. Planner only: GPT-6.3 Astra on the Codex CLI (read-only sandbox; its final message becomes the report; in a pane it waits for Enter after the report, relabeled `<role>-done` so it is never sent another task (`hc-agent` closes it at once for roles in `HC_AGENT_CLOSE_DONE`, planner by default; if the role is not in the list it stays open for reading and the next call opens a new pane); no probe, a failed run moves on). Then, for both roles: Gemini 4 Neon on the Antigravity CLI (`agy usage` not at 0%), Gemini 4 Neon on the Cursor CLI (a tiny probe passes), and last the OpenRouter model in pi. It prints the backend it chose and moves to the next one when a run fails, in a pane too for Codex. One-shot form: `role-agent <role> -p "<task>"`. To set the chain in a pane, put it in the command: `env ROLE_AGENT_BACKEND="codex pi" role-agent ...` (panes do not inherit your shell env); one backend forces it without the quota check. `ROLE_AGENT_OR_MODEL` swaps the pi model. Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
 
 ## Checks the worker runs
 

@@ -23,6 +23,9 @@ for f in $files; do
 done
 echo "shell checked"
 
+echo "== hc-agent"
+./scripts/test-hc-agent.sh || fail=1
+
 echo "== skill frontmatter"
 for d in skills/*/; do
   name="$(basename "$d")"
