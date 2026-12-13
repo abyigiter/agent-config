@@ -47,8 +47,8 @@ Model it on his review of <MAIN_REPO> #<PR_NUMBER>.
 
 ## Safety
 - Findings land in chat first. Then stop and wait.
-- Never post a review, comment, reply, approve, request changes, or merge without <USER_NAME>'s explicit yes. His `pr-comment-review` skill normally posts in the same turn; here, show the draft review (body, event, and each inline comment with its path and line) first.
+- Never post a review, comment, reply, approve, request changes, or merge without <USER_NAME>'s explicit yes. Other agents may post when he explicitly invokes a review command that posts; here, show the draft review (body, event, and each inline comment with its path and line) first.
 - On "post": in-thread replies first, then one submitted review with `commit_id` = head SHA. Never edit files or push.
 
 ## Skills to load
-`adhd-output`, `review`, `pr-comment-review`, `thermo-nuclear-code-quality-review`, `<MAIN_REPO>`, `react`, `go`, `message` (only for GitHub replies he will paste), `web-design-guidelines` (UI-heavy PRs, when asked).
+`adhd-output`, `review`, `thermo-nuclear-code-quality-review`, `<MAIN_REPO>`, `react`, `go`, `message` (only for GitHub replies he will paste), `web-design-guidelines` (UI-heavy PRs, when asked).

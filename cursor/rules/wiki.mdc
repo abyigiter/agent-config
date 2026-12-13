@@ -6,7 +6,7 @@ alwaysApply: false
 
 # Personal Knowledge Base
 
-Apply only when editing `wiki/` or `raw/`, or when the workspace is the home wiki. Do not apply inside nested repos (omsx, bpn-api, and so on).
+Apply only when editing `wiki/` or `raw/`, or when the workspace is the home wiki. Do not apply inside nested repos.
 
 This is a personal knowledge base built on the LLM Wiki pattern. Open it in Obsidian so wikilinks and the graph view work.
 
