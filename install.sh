@@ -34,36 +34,24 @@ ln -sfn "$repo_dir/.claude/workflow-panes.md" "$HOME/.claude/workflow-panes.md"
 link_skill() {
   local src="$1"
   local name="$2"
-  for dest in "$HOME/.agents/skills/$name" "$HOME/.claude/skills/$name" "$HOME/.codex/skills/$name"; do
+  local root dest
+  # A skill name is one path segment, so dest is always a direct child of a skills dir.
+  if [[ -z "$src" || -z "$name" || "$name" == */* || "$name" == . || "$name" == .. ]]; then
+    print -u2 "install.sh: refusing to link skill with unsafe name: ${(q)name}"
+    return 1
+  fi
+  for root in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.codex/skills"; do
+    dest="$root/$name"
     if [[ -e "$dest" && ! -L "$dest" ]]; then
-      rm -rf "$dest"
+      rm -rf -- "$dest"
     fi
     ln -sfn "$src" "$dest"
   done
 }
 
-skills=(
-  agent-browser
-  development
-  factory-lite
-  fix-pr-comments
-  go
-  grilling
-  handoff
-  adhd-output
-  implement-feature
-  lean-tests
-  less-code
-  message
-  panes
-  performance
-  react
-  vercel-react-best-practices
-  web-design-guidelines
-  writing-design-proposals
-)
-for s in "${skills[@]}"; do
-  link_skill "$repo_dir/skills/$s" "$s"
+for src in "$repo_dir"/skills/*/; do
+  [[ -f "$src/SKILL.md" ]] || continue
+  link_skill "${src%/}" "$(basename "$src")"
 done
 
 if [[ -d "$repo_dir/local/skills" ]]; then

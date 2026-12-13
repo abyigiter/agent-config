@@ -134,7 +134,7 @@ No `local/` folder? Clone stays generic. That is the point.
 
 The installer also removes links into this repo whose file was deleted (for example a dropped workflow).
 
-OpenCode picks up skills from `~/.agents/skills` natively, so no extra links. Bruin, Lightdash, and Allium MCPs read tokens from `~/.config/opencode/{bruin,lightdash,allium}.token` (not in the repo). ClickHouse and Google Drive use OAuth: `opencode mcp auth <name>`. Figma uses the Figma desktop app's local MCP server (remote Figma MCP only allowlists other clients). Slack is disabled: its MCP needs a pre-registered Slack app.
+OpenCode picks up skills from `~/.agents/skills` natively, so no extra links. Bruin, Lightdash, and Allium MCPs read tokens from `~/.config/opencode/{bruin,lightdash,allium}.token` (not in the repo). The Lightdash server URL is tenant-specific, so it is read from `~/.config/opencode/lightdash.url` (not in the repo). ClickHouse and Google Drive use OAuth: `opencode mcp auth <name>`. Figma uses the Figma desktop app's local MCP server (remote Figma MCP only allowlists other clients). Slack is disabled: its MCP needs a pre-registered Slack app.
 
 Pi reads skills from `~/.agents/skills` natively too. Its MCPs mirror the OpenCode set from the machine-local `~/.pi/agent/mcp.json` (not in the repo) and read the same token files. OAuth servers sign in with `pi mcp login <name>`.
 
@@ -277,6 +277,7 @@ hc-agent close <role>... | --all
 - Parallel calls (a council) are fine: `hc-agent` takes a per-tab lock while it places and labels a pane, so three panes started at once still form the grid.
 - The grid grows with the pane count: 2x2 up to 4 panes, 3 columns at 5-9, 4 at 10-16, sizes evened out (`bin/hc-grid`). Adding a column parks and re-adds the agent panes, which needs the tab on screen; a hidden tab keeps its columns and stacks new panes, so your view never jumps.
 - Panes are not children of the main session: if it dies mid-run, they stay until closed.
+- Long agent runs started by hand or by another bot (`pi -p ...`, `claude -p ...`) are worth starting inside a Herdr pane too: Herdr tracks each agent as working, blocked, done, or idle, and can notify with toasts when one finishes or needs input.
 
 ## Roles and models
 
@@ -310,10 +311,10 @@ Same names and arguments on both platforms.
 /fix-pr-reviews 42 push                                  # scout -> planner -> worker -> main session approves -> commit, push, reply, resolve
 /debug 502 on POST /transfers after deploy             # scout -> planner (ranked hypotheses) -> worker (check, then fix)
 /test-gap                                                # reviewer finds untested changes -> worker writes tests only
-/rollout-check apps/omsx                                 # scout -> reviewer, read-only dev/stg drift and rollout risk
+/rollout-check apps/api                                  # scout -> reviewer, read-only dev/stg drift and rollout risk
 ```
 
-- The `polygon-core` plugin's `guard-agent-model-pin` hook blocks Agent calls that don't pass `model`. That parameter only takes aliases and overrides the frontmatter, so the commands pass `opus` / `fable` explicitly. The frontmatter full IDs still apply when you call an agent directly without the hook.
+- A local plugin's `guard-agent-model-pin` hook (if installed; employer-specific plugins stay in `local/`) blocks Agent calls that don't pass `model`. That parameter only takes aliases and overrides the frontmatter, so the commands pass `opus` / `fable` explicitly. The frontmatter full IDs still apply when you call an agent directly without the hook.
 - `haiku` resolves to Haiku 4.5 by default. To get 5.5, set `"env": { "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5" }` in the machine-local `~/.claude/settings.json` (not in the repo).
 
 ## Not in this repo

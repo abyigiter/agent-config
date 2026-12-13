@@ -78,7 +78,7 @@
     },
     "lightdash": {
       "type": "remote",
-      "url": "https://polygon.lightdash.cloud/api/v1/mcp",
+      "url": "{file:~/.config/opencode/lightdash.url}",
       "enabled": true,
       "oauth": false,
       "headers": {

@@ -32,7 +32,7 @@ Off only if I say "stop adhd mode" or "normal mode".
 
 ## Code review
 
-- PR reviews use Claude's built-in `/code-review`, always with `--comment` so findings post as inline PR comments (`/code-review high <PR> --comment`). In Pi, `/code-review <level> <PR>` shells out to the `claude` CLI and adds `--comment` itself. No custom review skill or chain.
+- PR reviews use Claude's built-in `/code-review`, always with `--comment` so findings post as inline PR comments (`/code-review high <PR> --comment`). In Pi, `/code-review <level> <PR>` shells out to the `claude` CLI and adds `--comment` itself. Posting is part of those review commands, which run only when I invoke them. Any other review: draft the comments and let me post them.
 - Review mode = bugs, security, logic errors, regressions, and missing tests first. Findings lead, ordered by severity. Style nitpicks are not findings. If nothing blocks, say so plainly.
 - Before review follow-ups, read the existing PR conversation and threads. Don't reconstruct asks from the diff. Comments from my own GitHub user (`abyigiter`) are context, not reviewer feedback.
 
