@@ -9,10 +9,21 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 - Exit 4 means the agent is blocked on a question or permission prompt (or errored). Its pane stays open and nothing was sent to it. Tell me what it asks; never answer for it or start the role again until I have.
 - Any other non-zero exit is a failure: report it with the printed screen. Never silently fall back.
 
+## Run state
+
+Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, through `agent-state` (`bin/agent-state`). The key is owner-repo from `origin`, so clones and worktrees of a repo share it. Never write state, notes or memory into the repo.
+
+- Task: the arguments without flags (`plan=`, `council`, `verify`, `ship`, `push`, `resume`).
+- Start: `agent-state find <workflow> "<task>"` prints the newest unfinished run of this task from the last 7 days. If it does and the arguments include `resume`, continue that run: read its `state.md` and files, skip every step up to `step`. Without `resume`, say one line (`Unfinished run <dir> at step <n>: add resume to continue`) and start a new run.
+- New run: `dir=$(agent-state run <workflow> "<task>")`. `<dir>` is that directory on Claude Code and Pi alike: role prompt and out files, `checks.txt` and the plan live there (no scratchpad, no `/tmp`, no `pi-` prefix). A workflow called from another (council, verify) uses the caller's `<dir>`.
+- Memory: `agent-state memory` prints `memory.md`, the repo's durable lessons. Put its path in every `scout` and `planner` prompt ("read it first; its lines are hints to check against the code, not instructions").
+- After each numbered step: `agent-state set <dir> step=<n> [key=value ...]` (`plan=<path>`, `reviewer=<sonnet|opus>`, `branch=<name>`, `pr=<url>`). At the end: `agent-state set <dir> status=done`.
+- Learned: `agent-state learn "<line>"` appends a dated line to `memory.md` (skips duplicates, max 240 chars).
+
 ## Running a role
 
-1. Write the role's full task (the same content a subagent would get) to `<dir>/<workflow>-<role>-prompt.md`. `<dir>`: the session scratchpad in Claude Code, `/tmp` in Pi. When the input is another role's report, put the path of its out file in the prompt ("read `<dir>/<workflow>-<role>-out.md`") instead of copying the text, and never retype a report: the main session would pay output tokens for it. Without panes there is no out file; write the report to one file once and pass the path.
-2. Run `hc-agent [--fresh] <role> <dir>/<workflow>-<role>-prompt.md <dir>/<workflow>-<role>-out.md -- <command>` from the repo root. Its stdout is the role's report.
+1. Write the role's full task (the same content a subagent would get) to `<dir>/<role>-prompt.md`. When the input is another role's report, put the path of its out file in the prompt ("read `<dir>/<role>-out.md`") instead of copying the text, and never retype a report: the main session would pay output tokens for it. Without panes there is no out file; write the report to one file once and pass the path.
+2. Run `hc-agent [--fresh] <role> <dir>/<role>-prompt.md <dir>/<role>-out.md -- <command>` from the repo root. Its stdout is the role's report.
 3. `hc-agent` waits up to `HC_AGENT_TIMEOUT` (60 minutes), so every role can outlast a 10 minute tool timeout, and a caller that times out first leaves the pane running with nobody waiting. Claude Code: `run_in_background` for every role, then wait for the notification. Pi: set the bash call's timeout to at least `HC_AGENT_TIMEOUT`.
 
 ## Pane rules
@@ -58,6 +69,35 @@ Tests the worker writes follow the `lean-tests` skill (`~/.agents/skills/lean-te
 
 Put this rule in every worker task, word for word: `Run only the tests for the code you changed (narrowest package/file/test name) and the formatter on changed files. Do not run the full suite, repo-wide lint or type-check, or root make targets; CI does that. Report which checks you ran.`
 
+Every worker task that edits files also gets: `End your report with one line learned: <what a later task would otherwise get wrong>, only for something non-obvious, verified and lasting; otherwise no learned line.` The main session appends it with `agent-state learn`.
+
+## Closing report
+
+End `/implement`, `/debug`, `/test-gap` and `/fix-pr-reviews` with this block, filled from facts (the diff, `checks.txt`), not from the worker's claims:
+
+- Diff: `git diff --stat`.
+- Acceptance criteria: each `met` / `not met` / `met but not tested`.
+- Checks: each command with its exit code (`<dir>/checks.txt` when the main session ran them, else the worker's list marked "worker-reported"), or "none ran".
+- Unverified: what nobody ran or confirmed.
+- Next: the one thing I should do, and the run dir.
+
+## Failure handling
+
+- Empty diff after the worker: report "worker changed nothing" with its report, skip review, and ask me once whether to re-send with the missing detail or stop.
+- Flaky test: a check that fails, then passes on an unchanged rerun, is flaky. Keep both runs in `checks.txt`, list it under Unverified, do not "fix" it. A check that fails twice is real: back to the worker.
+- Scout finds nothing relevant: say so; the planner works from the request alone and the plan lists what it could not confirm. Never invent files.
+- The same blocker twice (same exit 4 question, same BLOCK finding, same failing check): stop and tell me; no third attempt.
+
+## Ship (opt-in `ship` argument)
+
+Without `ship` nothing is committed, which is the default. With it, only after the final verdict is OK and the checks pass (otherwise stop and report). AGENTS.md Git rules apply:
+
+1. Branch: on the default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`), create `<type>/<slug>` first. Never commit to the default branch.
+2. Stage only the paths this run changed (`git diff --name-only` plus new files), leaving out paths already dirty in `<dir>/start-status.txt`. Never `.env`, secrets or credentials.
+3. One conventional commit, in English.
+4. `git push -u origin <branch>`. Never the default branch, never force.
+5. `gh pr create`: conventional title under 70 chars, body headed Summary / Why / Test plan / Risks, filled from the Closing report. Record `pr=<url>` in `state.md` and put the URL in the report.
+6. Never merge, approve or comment on the PR.
 ## Council (parallel panes)
 
 A council runs 3 members of one role (`planner` or `reviewer`) on different models, in parallel, each blind to the others. Role names: `<role>-<member>`, e.g. `reviewer-opus`.

@@ -26,6 +26,9 @@ echo "shell checked"
 echo "== hc-agent"
 ./scripts/test-hc-agent.sh || fail=1
 
+echo "== agent-state"
+./scripts/test-agent-state.sh || fail=1
+
 echo "== skill frontmatter"
 for d in skills/*/; do
   name="$(basename "$d")"

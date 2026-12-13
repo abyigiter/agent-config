@@ -1,11 +1,14 @@
 ---
-description: Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (DeepSeek Flash Nitro via Pi) runs the checks and fixes the confirmed cause.
-argument-hint: <error or symptom>
+description: Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (DeepSeek Flash Nitro via Pi) confirms the cause, proves it with a failing regression test, then fixes it; the main session reruns the test. `ship`: commit, push, PR. `resume`: continue an unfinished run.
+argument-hint: <error or symptom> [ship] [resume]
 ---
-Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow it for every role (panes in Herdr, fallback otherwise). Workflow name for file names: `debug`. Planner model: `opus`.
+Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow it for every role (panes in Herdr, fallback otherwise), including Run state, Closing report, Failure handling and Ship. Workflow name: `debug`. Planner model: `opus`.
 
+0. Run state: find or resume, then create the run dir and get the memory path (panes file).
 1. Run `scout` to trace the code path behind: $ARGUMENTS. Include the error text, call chain, recent `git log` on those files, and related tests.
 2. Run `planner` with the scout's out file (by path) and the symptom. It returns up to 3 root-cause hypotheses ranked by likelihood, each with one concrete check (command, log line, or test) that confirms or kills it, then a fix plan for the top hypothesis.
-3. Run `worker` with the symptom and the planner's out file path (do not copy the output into the prompt). Run the checks in rank order, stop at the first confirmed cause, apply the planned fix, and add a regression test when one fits. Run only the tests for the code you changed (narrowest package/file/test name) and the formatter on changed files. Do not run the full suite, repo-wide lint or type-check, or root make targets; CI does that. Report which checks you ran. Any tests you write follow ~/.agents/skills/lean-tests/SKILL.md (few cases, only clearly defined behavior). If no hypothesis is confirmed, report that and edit nothing. Do not commit or push.
+3. Run `worker` with the symptom and the planner's out file path (do not copy the output into the prompt). Task, in this order: run the checks in rank order and stop at the first confirmed cause; write ONE regression test that reproduces it and run it, it must fail for the confirmed reason; only then apply the planned fix and run the test again, it must pass. Report both runs (last 20 lines each). If no test can reproduce it (no harness, UI, infra, timing), say why and use the confirming check as the reproduction. [checks rule and learned rule from the panes file, word for word.] Any tests you write follow ~/.agents/skills/lean-tests/SKILL.md (few cases, only clearly defined behavior). If no hypothesis is confirmed, report that and edit nothing. Do not commit or push.
+4. Rerun the new test yourself: `agent-state check <dir> -- <test command>` must exit 0. If it fails, send the `checks.txt` path back to `worker` once (same pane); still failing: stop and tell me. Append the worker's `learned:` line, if any, with `agent-state learn`.
+5. If the arguments include `ship`: Ship (panes file).
 
-Return the confirmed root cause (or "unconfirmed"), the diff stat, and the worker's verification output.
+Finish with the confirmed root cause (or "unconfirmed") and the Closing report (panes file). Its Checks list the failing run (worker-reported) and the passing run (yours).

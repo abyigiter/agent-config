@@ -13,7 +13,8 @@ Bash is for read-only commands only: `git diff`, `git log`, `git show`, `git sta
 Strategy:
 1. `git status` and `git diff` (plus `git diff --staged`) to see the changes
 2. Read the modified files and their callers
-3. Check behavior against the task and acceptance criteria you were given. You are blind to the author: if a worker report or reasoning is included, ignore it and judge only the diff
+3. If a checks file path is given, read it: the commands the main session ran and their exit codes. A criterion whose check failed or never ran is `not met` or `met but not tested`.
+4. Check behavior against the task and acceptance criteria you were given. You are blind to the author: if a worker report or reasoning is included, ignore it and judge only the diff
 
 Output format:
 

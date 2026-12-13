@@ -21,9 +21,9 @@ A pane is a live agent in the user's Herdr tab, started with `hc-agent`. The use
 
 1. Read each bug far enough to know which files it touches (a scout pane is fine when that is unclear).
 2. Group: bugs that touch the same files go to one worker, done in order. Groups with disjoint files run in parallel. At most 4 workers at once; queue the rest.
-3. Per group, write the task to `<dir>/panes-worker-<n>-prompt.md` (`<dir>`: session scratchpad in Claude Code, `/tmp` in Pi): the bugs, the files, the checks to run, "do not touch other files, do not commit".
+3. Per group, write the task to `<dir>/worker-<n>-prompt.md` (`<dir>`: `agent-state run panes "<task>"`, see Run state in the panes file): the bugs, the files, the checks to run, "do not touch other files, do not commit".
 4. Start the batch from ONE bash call, `--fresh` each, worker command from the Commands table:
-   `hc-agent --fresh worker-<n> <prompt> <dir>/panes-worker-<n>-out.md -- <worker cmd> >/dev/null & p<n>=$!` per group, then `for p in ...; do wait $p; echo "exit $?"; done`. Claude Code: `run_in_background`, then wait for the notification.
+   `hc-agent --fresh worker-<n> <prompt> <dir>/worker-<n>-out.md -- <worker cmd> >/dev/null & p<n>=$!` per group, then `for p in ...; do wait $p; echo "exit $?"; done`. Claude Code: `run_in_background`, then wait for the notification.
 5. Read every out file and `git diff`. A `Blocked:` line or a non-zero exit: deal with it before the next batch (exit 4: the agent waits for the user in its pane; tell them what it asks). Next batch reuses the same `worker-<n>` panes (no `--fresh`).
 6. When all groups are done: one reviewer pane on the whole diff (`--fresh`, reviewer command from the table), then report per bug: fixed / not fixed, with the file.
 

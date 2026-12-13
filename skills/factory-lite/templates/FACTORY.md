@@ -4,7 +4,7 @@
 
 ## Tasks
 
-Tasks and bugs are tracked in `TODO.md` next to this brief (local state, `~/.agents/factory/<slug>/`; nothing of this is committed to the repo). Start each item with `- [ ] (N) Title`; N is the largest number in the file plus one, never changed, never reused. Refer to a TODO item as `(N)`; reserve `#N` for GitHub issues and pull requests. Record fields (`owner`, `criteria`, `work`, `verdict`, `next`) as four-space `*` bullets as they become known.
+Tasks and bugs are tracked in `TODO.md` next to this brief (local state, `~/.agents/repos/<key>/`; nothing of this is committed to the repo). Start each item with `- [ ] (N) Title`; N is the largest number in the file plus one, never changed, never reused. Refer to a TODO item as `(N)`; reserve `#N` for GitHub issues and pull requests. Record fields (`owner`, `criteria`, `work`, `verdict`, `next`) as four-space `*` bullets as they become known.
 
 ```markdown
 - [ ] (2) Title

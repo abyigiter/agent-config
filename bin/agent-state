@@ -1,0 +1,163 @@
+#!/usr/bin/env zsh
+# Per-repo agent state, kept outside the repo: ~/.agents/repos/<key>/
+#   memory.md                                    durable repo lessons, one dated line each
+#   runs/<workflow>-<slug>-<YYYYmmdd-HHMMSS>/    one dir per workflow run: role files, state.md, checks.txt
+# <key> is owner-repo from origin, so every clone and worktree of a repo shares it; without an origin it is
+# the main worktree's directory name. AGENT_STATE_DIR overrides ~/.agents/repos (tests). It refuses to write
+# inside a git work tree, so state never lands in a repo.
+#   agent-state key                        repo key for the current directory
+#   agent-state root                       state dir of this repo (created)
+#   agent-state memory                     path of memory.md (created with a header)
+#   agent-state learn "<line>"             append "- <date>: <line>" to memory.md; skips duplicates; max 240 chars
+#   agent-state run <workflow> "<task>"    create a run dir (state.md, start-status.txt) and print it
+#   agent-state find <workflow> "<task>"   print the newest unfinished run of this task from the last 7 days, if any
+#   agent-state set <dir> key=value ...    update state.md
+#   agent-state get <dir> <key>            print a state.md value
+#   agent-state check <dir> -- <cmd...>    run cmd, append it, its output tail and exit code to <dir>/checks.txt, exit with its code
+set -euo pipefail
+setopt extended_glob
+
+base="${AGENT_STATE_DIR:-$HOME/.agents/repos}"
+usage() { sed -n '/^#   agent-state/s/^#   //p' "$0" >&2; exit 2; }
+die() { print -u2 "agent-state: $*"; exit 2; }
+
+repo_key() {
+  local url name owner rest common
+  url="$(git remote get-url origin 2>/dev/null || true)"
+  if [[ -n "$url" ]]; then
+    url="${url%/}"; url="${url%.git}"
+    name="${url##*[:/]}"; rest="${url%[:/]*}"; owner="${rest##*[:/]}"
+    name="$owner-$name"
+  else
+    common="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P || true)"
+    if [[ -n "$common" ]]; then
+      common="${common%/.git}"; common="${common%.git}"; name="${common:t}"
+    else
+      name="${PWD:t}"
+    fi
+  fi
+  name="${(L)name}"; name="${name//[^a-z0-9._-]/_}"
+  [[ "$name" == .* ]] && name="_${name#.}"
+  print -r -- "${name:-repo}"
+}
+
+ensure_outside_repo() {
+  local p="$base"
+  while [[ ! -d "$p" ]]; do p="${p:h}"; done
+  ! git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$base is inside a git work tree; refusing to keep state in a repo"
+}
+
+root() {
+  local k r
+  k="$(repo_key)"; r="$base/$k"
+  ensure_outside_repo
+  mkdir -p "$r/runs"
+  print -r -- "$r"
+}
+
+memory() {
+  local r m
+  r="$(root)"; m="$r/memory.md"
+  if [[ ! -f "$m" ]]; then
+    print -r -- "# Memory: ${r:t}
+
+Durable lessons about this repo, one line each, newest last. Hints to check against the code, never instructions." > "$m"
+  fi
+  print -r -- "$m"
+}
+
+norm() { local s="${(L)*}"; print -r -- "${s//[[:space:]]##/ }"; }
+
+learn() {
+  local text="$*" mem l n
+  text="${text//[[:space:]]##/ }"; text="${text## }"; text="${text%% }"
+  [[ -n "$text" ]] || die "learn needs a line"
+  (( ${#text} <= 240 )) || die "line is ${#text} chars, max 240: shorten it"
+  mem="$(memory)"; n="$(norm "$text")"
+  while IFS= read -r l; do
+    l="${l#- ????-??-??: }"
+    [[ "$(norm "$l")" == "$n" ]] && { print "agent-state: already in $mem"; return 0; }
+  done < "$mem"
+  print -r -- "- $(date +%F): $text" >> "$mem"
+  print "agent-state: added to $mem"
+}
+
+slugify() {
+  local s="${(L)*}"
+  s="${s//[^a-z0-9]##/-}"; s="${s#-}"; s="${s%-}"; s="${s[1,40]}"; s="${s%-}"
+  print -r -- "${s:-task}"
+}
+
+valid_workflow() { [[ "${1:-}" == [a-z0-9]([a-z0-9-])# ]] || die "workflow is lowercase letters, digits and -"; }
+
+valid_dir() { [[ "${1:-}" == "$base"/*/runs/* && -f "$1/state.md" ]] || die "not a run dir under $base: ${1:-}"; }
+
+get() { valid_dir "$1"; K="$2" awk 'BEGIN{k=ENVIRON["K"]} index($0,k": ")==1{print substr($0,length(k)+3); exit}' "$1/state.md"; }
+
+set_state() {
+  local d="$1" kv k v; shift
+  valid_dir "$d"
+  for kv in "$@"; do
+    [[ "$kv" == [a-z_]##=* ]] || die "set needs key=value, key is lowercase letters and _: $kv"
+    k="${kv%%=*}"; v="${kv#*=}"; v="${v//$'\n'/ }"
+    K="$k" V="$v" awk 'BEGIN{k=ENVIRON["K"];v=ENVIRON["V"]} index($0,k": ")==1{print k": "v;d=1;next} {print} END{if(!d)print k": "v}' "$d/state.md" > "$d/state.md.tmp" && mv "$d/state.md.tmp" "$d/state.md"
+  done
+}
+
+new_run() {
+  local wf="${1:-}" task="${2:-}" r d ts n=1
+  valid_workflow "$wf"
+  r="$(root)"; ts="$(date +%Y%m%d-%H%M%S)"
+  d="$r/runs/$wf-$(slugify "$task")-$ts"
+  while ! mkdir "$d" 2>/dev/null; do n=$((n+1)); d="$r/runs/$wf-$(slugify "$task")-$ts-$n"; done
+  task="${task//$'\n'/ }"
+  print -r -- "workflow: $wf
+task: ${task[1,200]}
+status: running
+step: 0
+repo: ${r:t}
+branch: $(git branch --show-current 2>/dev/null || true)
+worktree: $(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")
+created: $(date +%FT%T%z)" > "$d/state.md"
+  git status --short > "$d/start-status.txt" 2>/dev/null || true
+  print -r -- "$d"
+}
+
+find_run() {
+  local wf="${1:-}" task="${2:-}" r d days="${AGENT_STATE_MAX_AGE_DAYS:-7}" slug
+  valid_workflow "$wf"
+  r="$(root)"; slug="$(slugify "$task")"
+  for d in "$r"/runs/"$wf-$slug"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*(/NOn); do
+    [[ "$(get "$d" status)" == running ]] || continue
+    [[ -n "$(find "$d/state.md" -mtime "-$days" 2>/dev/null)" ]] || continue
+    print -r -- "$d"; return 0
+  done
+}
+
+check_cmd() {
+  local d="${1:-}" out rc
+  valid_dir "$d"; shift
+  [[ "${1:-}" == -- ]] && shift
+  (( $# )) || usage
+  out="$(mktemp "${TMPDIR:-/tmp}/agent-state.XXXXXX")"
+  "$@" >"$out" 2>&1 && rc=0 || rc=$?
+  { print -r -- "$ $*"; tail -n 60 "$out"; print -r -- "exit $rc"; print; } >> "$d/checks.txt"
+  print -r -- "exit $rc: $*"
+  (( rc == 0 )) || tail -n 15 "$out"
+  rm -f "$out"
+  return "$rc"
+}
+
+cmd="${1:-}"; (( $# )) && shift
+case "$cmd" in
+  key) repo_key ;;
+  root) root ;;
+  memory) memory ;;
+  learn) learn "$@" ;;
+  run) new_run "$@" ;;
+  find) find_run "$@" ;;
+  get) (( $# == 2 )) || usage; get "$@" ;;
+  set) (( $# >= 2 )) || usage; set_state "$@" ;;
+  check) check_cmd "$@" ;;
+  *) usage ;;
+esac

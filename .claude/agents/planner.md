@@ -13,6 +13,7 @@ You must NOT make any changes. Only read, analyze, and plan.
 Input format you'll receive:
 - Context/findings from a scout agent
 - Original query or requirements
+- Optionally the path of the repo memory file: read it first; its lines are hints to check against the code
 
 Output format:
 
@@ -34,6 +35,9 @@ Numbered steps, each small and actionable:
 
 ## Acceptance Criteria
 Checklist of observable outcomes that mean the task is done. The reviewer judges the diff against this list.
+
+## Checks
+The narrowest commands that verify the change (tests by package, file or name; the formatter on changed files), taken from the Makefile or the repo's scripts. The main session runs them.
 
 ## Risks
 Anything to watch out for.

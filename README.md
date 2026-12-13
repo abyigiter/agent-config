@@ -43,6 +43,7 @@ Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framew
 | `opencode/opencode.json` | OpenCode via OpenRouter. GLM 5.3 default, Fable planner, DeepSeek implementer. All OpenRouter models in the picker. ClickHouse, Bruin, Lightdash, Allium, Figma (desktop), Google Drive MCPs. Slack off. |
 | `pi/settings.json` | Pi via OpenRouter. GLM 5.4 at high thinking by default. The model cycle also has GLM 5.3 / 5.3 Flash / 5.3 Flash Nitro, DeepSeek V4 Pro / V4.1 Flash, Kimi K3.1 Pro, Grok 4.7, GPT-6.1 Sol / 6 Luna / 6 Astra, and Claude Fable / Sonnet / Opus / Haiku. Gemini, Muse Spark, and Qwen are out of the OpenRouter list: our ZDR policy rejects them (Qwen has no ZDR endpoint). MCPs stay in a machine-local `~/.pi/agent/mcp.json`, not in the repo. |
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
+| `bin/agent-state` | Per-repo workflow state and memory outside the repo, in `~/.agents/repos/<key>/`. See [Run state](#run-state-and-repo-memory). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Every workflow uses it. See [Herdr panes](#herdr-panes). |
 | `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on DeepSeek V4.1 Flash Nitro via Pi; planner (Opus, Fable for architecture) and reviewer (Sonnet, Opus for high-risk diffs) stay Claude. `workflow-panes.md` holds the shared pane rules and commands. See [Roles and models](#roles-and-models). |
 | `pi/prompts/` | Pi slash commands. Each workflow is a thin wrapper that runs the matching `.claude/commands/<name>.md` with the Pi column of `workflow-panes.md` (no Claude; the only GPT is the planner's GPT-6.3 Astra on Codex). Only `/cr` is its own file: a Pi `reviewer` (Gemini 4 Neon) reviews the PR, and the Pi session posts one review in the same format as Claude Code's `/cr`. No subagent extension: roles run as Herdr panes, or one at a time as `pi -p` outside Herdr. |
@@ -76,7 +77,7 @@ Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framew
 | `writing-design-proposals` | An RFC a human can actually follow. |
 | `grilling` | Interview loop that stress-tests a plan. `/implement` classifies the task first and runs it only when the task is thin. From mattpocock/skills. |
 | `compact-chat` | Compact this chat for the next agent. You have to ask. |
-| `factory-lite` | [pkieltyka/factory](https://github.com/pkieltyka/factory) conventions, minus rodeo: `FACTORY.md` brief, `TODO.md` tracker, `learned:` notes loop, review rules. State lives in `~/.agents/factory/<slug>/`, never in the repo. |
+| `factory-lite` | [pkieltyka/factory](https://github.com/pkieltyka/factory) conventions, minus rodeo: `FACTORY.md` brief, `TODO.md` tracker, `learned:` notes loop, review rules. State lives in `~/.agents/repos/<key>/`, never in the repo; workflows work without it. |
 
 **Talk to humans**
 
@@ -119,6 +120,8 @@ No `local/` folder? Clone stays generic. That is the point.
 ~/.agents/skills/<skill>
 ~/.claude/skills/<skill>
 ~/.local/bin/hc-agent
+~/.local/bin/agent-state
+~/.agents/repos/               (created empty; per-repo state and memory)
 ~/.claude/agents/*.md
 ~/.claude/commands/*.md
 ~/.claude/workflow-panes.md
@@ -149,7 +152,8 @@ flowchart LR
     R([request]) --> S["scout"]
     S -- "context + original task" --> P["planner"]
     P -- "plan + original task" --> W["worker"]
-    W --> V["reviewer<br/>blind"]
+    W --> C["main session<br/>runs the plan's checks"]
+    C --> V["reviewer<br/>blind"]
     V -- "BLOCK (max 2x)" --> W
     V -- OK --> O(["worker report + verdict"])
 ```
@@ -158,7 +162,12 @@ Before the planner, the session classifies the task. Clear goal, scope, and done
 
 On BLOCK (bugs, design issues, or an unmet criterion) the worker fixes in the same pane and a fresh reviewer looks again; if it still blocks, the second round goes to GLM 5.4 in a fresh `worker-glm` pane. At most 2 rounds, then it stops and asks you. This replaced `/implement-and-review`.
 
+After the worker, the main session runs the plan's checks itself (`agent-state check` writes the commands and exit codes to `checks.txt` in the run dir) and hands that file to the reviewer as evidence. Every edit workflow ends with the same closing report: diff stat, acceptance criteria, checks with exit codes, unverified, next action.
+
 Flags:
+- `plan=<path>`: use that plan (a bot handoff, or the output of `/scout-and-plan`) and skip scout and planner; the classifier runs on the plan alone.
+- `resume`: continue the newest unfinished run of the same task from its last finished step. Without it, an unfinished run is only mentioned.
+- `ship`: after an OK verdict and passing checks, branch if on the default branch, commit, push the feature branch and open a PR from the closing report. Never the default branch, never merges. Without it nothing is committed.
 - `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
 - `verify`: after review, runs `/verify` with the plan's acceptance criteria; failures go back to the worker once. Without it, a UI diff ends with a `/verify` hint.
 
@@ -175,7 +184,7 @@ flowchart LR
     P --> O(["returned plan"])
 ```
 
-No edits: both stages are read-only, and no worker runs.
+No edits: both stages are read-only, and no worker runs. The plan is written to the run dir and its path printed, so `/implement plan=<path>` can take it.
 
 Sources: [Claude Code](.claude/commands/scout-and-plan.md) · [Pi](pi/prompts/scout-and-plan.md)
 
@@ -248,9 +257,21 @@ flowchart LR
     end
 ```
 
-`/debug` edits nothing if no hypothesis is confirmed. `/test-gap` never edits production code. `/rollout-check` is read-only end to end.
+`/debug` edits nothing if no hypothesis is confirmed; otherwise the worker writes a failing regression test first, then the fix, and the main session reruns the test (`ship` works here too). `/test-gap` never edits production code. `/rollout-check` is read-only end to end.
 
 Sources: debug ([Claude Code](.claude/commands/debug.md) · [Pi](pi/prompts/debug.md)) · test-gap ([Claude Code](.claude/commands/test-gap.md) · [Pi](pi/prompts/test-gap.md)) · rollout-check ([Claude Code](.claude/commands/rollout-check.md) · [Pi](pi/prompts/rollout-check.md))
+
+## Run state and repo memory
+
+Nothing a workflow writes goes into the repo (company repos often cannot hold your files). `agent-state` keeps it in `~/.agents/repos/<key>/`, where `<key>` is `owner-repo` from `git remote get-url origin` (any clone or worktree of a repo shares it), else the main worktree's directory name:
+
+```text
+~/.agents/repos/<key>/
+  memory.md                                   durable repo lessons, one dated line each, read before scout and planner
+  runs/<workflow>-<task-slug>-<timestamp>/    role prompt and out files, state.md (step reached, plan, reviewer pick, branch), checks.txt
+```
+
+Claude Code and Pi use the same paths and file names. `agent-state` refuses to write inside a git work tree, so state never lands in a repo. No migration: old `~/.agents/factory/<slug>/` dirs keep working for factory-lite, and `/tmp` or scratchpad files from earlier runs are not picked up.
 
 ## Herdr panes
 
@@ -303,7 +324,8 @@ Same names and arguments on both platforms.
 
 ```
 /scout-and-plan migrate auth to OAuth                     # scout -> planner, no edits
-/implement add input validation to the signup handler    # scout -> planner -> worker -> reviewer, fix loop (Herdr panes when inside Herdr)
+/implement add input validation to the signup handler    # scout -> planner -> worker -> checks -> reviewer, fix loop (Herdr panes when inside Herdr)
+/implement plan=<path> add input validation [ship] [resume] # existing plan, optional commit+push+PR, continue an unfinished run
 /council should webhooks retry in the worker or the queue? # 3 planners in parallel panes, merged into one decision memo
 /council-review 42 comment                               # 3 blind reviewers in parallel panes, merged into one PR review
 /verify signup form shows the new error state           # verifier pane checks it in ego-browser, screenshots + PASS/FAIL
