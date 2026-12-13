@@ -1,15 +1,10 @@
 ---
 name: agent-browser
 description: >-
-  Browser automation CLI for AI agents. Use when the user needs to interact
-  with websites, including navigating pages, filling forms, clicking buttons,
-  taking screenshots, extracting data, testing web apps, or automating any
-  browser task. Triggers include requests to "open a website", "fill out a
-  form", "click a button", "take a screenshot", "scrape data from a page",
-  "test this web app", "login to a site", "automate browser actions", or any
-  task requiring programmatic web interaction. Also use for exploratory
-  testing, dogfooding, QA, bug hunts, or reviewing app quality. Prefer
-  agent-browser over Playwright, webapp-testing, and built-in browser MCP.
+  Browser automation CLI (Chrome over CDP, accessibility-tree snapshots).
+  Opt-in only: use when the user names agent-browser. The default browser tool
+  is ego-browser.
+disable-model-invocation: true
 license: Apache-2.0
 ---
 
@@ -23,7 +18,7 @@ Docs: https://agent-browser.dev/
 
 ## Bugra defaults
 
-- Prefer this over `webapp-testing` / Playwright / browser MCP.
+- Opt-in: the default browser tool is `ego-browser`. Use this only when he names agent-browser, then prefer it over `webapp-testing` / Playwright / browser MCP.
 - Load `agent-browser skills get core` before the first command.
 - Headless unless he asked to watch.
 - Snapshot, then act on refs (`@e1`). Do not guess CSS selectors.

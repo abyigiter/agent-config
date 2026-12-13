@@ -1,12 +1,10 @@
 ---
 name: factory-lite
 description: >-
-  Solo-operator conventions adapted from pkieltyka/factory (MIT), minus the
-  herdr-core/rodeo machinery: local FACTORY.md brief, TODO.md task tracker,
-  notes/learning loop, and review rules. State lives per project in
-  ~/.agents/factory/<slug>/, never in the repos. Use when a project has
-  factory state, when setting one up, when running implement workflows there,
-  or when curating learned: lines into notes.
+  Solo-operator project conventions adapted from pkieltyka/factory (MIT): a local
+  FACTORY.md brief, TODO.md tracker, notes loop, and review rules. State lives in
+  ~/.agents/factory/<slug>/, never in the repos. Use when a project has factory
+  state, when setting one up, or when curating learned: lines into notes.
 ---
 
 # Factory-lite

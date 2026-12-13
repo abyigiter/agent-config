@@ -39,7 +39,11 @@ Also follow `development` (`~/.agents/skills/development/SKILL.md`) while coding
 
 - If a Makefile exists, use it.
 - Typecheck passing is not "the screen works". For interaction, navigation, layout, auth, fetching, or state: say if you did not exercise it in the browser.
-- Playwright / e2e / browser MCP: off unless he asked. If he asked (or UI DoD requires a browser), use `agent-browser`.
+- Playwright / e2e / browser MCP: off unless he asked. If he asked (or UI DoD requires a browser), use `ego-browser`.
+
+## Performance
+
+Bundle size, waterfalls, re-renders, Core Web Vitals: read `~/.agents/skills/vercel-react-best-practices/SKILL.md` (React and Next.js) or `~/.agents/skills/performance/SKILL.md` (page load). Both are manual-only skills, so their descriptions stay out of every session; this pointer is how they get used.
 
 ## Do not put here
 

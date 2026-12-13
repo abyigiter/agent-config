@@ -11,7 +11,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 
 ## Running a role
 
-1. Write the role's full task (the same content a subagent would get) to `<dir>/<workflow>-<role>-prompt.md`. `<dir>`: the session scratchpad in Claude Code, `/tmp` in Pi.
+1. Write the role's full task (the same content a subagent would get) to `<dir>/<workflow>-<role>-prompt.md`. `<dir>`: the session scratchpad in Claude Code, `/tmp` in Pi. When the input is another role's report, put the path of its out file in the prompt ("read `<dir>/<workflow>-<role>-out.md`") instead of copying the text, and never retype a report: the main session would pay output tokens for it. Without panes there is no out file; write the report to one file once and pass the path.
 2. Run `hc-agent [--fresh] <role> <dir>/<workflow>-<role>-prompt.md <dir>/<workflow>-<role>-out.md -- <command>` from the repo root. Its stdout is the role's report.
 3. `hc-agent` waits up to `HC_AGENT_TIMEOUT` (60 minutes), so every role can outlast a 10 minute tool timeout, and a caller that times out first leaves the pane running with nobody waiting. Claude Code: `run_in_background` for every role, then wait for the notification. Pi: set the bash call's timeout to at least `HC_AGENT_TIMEOUT`.
 
@@ -24,6 +24,14 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 - If an agent goes idle without writing its report, `hc-agent` reminds it once, then exits 1 with its screen: a failure, not a hang. A blocked agent is never reminded: exit 4, see Mode.
 - `hc-agent` tells each agent its time budget (`HC_AGENT_TIMEOUT`, default 60 minutes) and asks it to end the report with `Blocked: none` or `Blocked: <reason>`. A real blocker is echoed as `hc-agent: <role> Blocked: ...`: deal with it (fix the environment, answer the question, or tell me) before moving on, instead of treating the report as complete.
 
+## Model picks (Claude Code)
+
+State each pick and why in one line before calling the role.
+
+- Planner: `fable` for high-level architecture work (a new service, a cross-service or cross-repo design, a data-model or contract redesign); `opus` for everything else.
+- Reviewer: `opus` when the diff is high risk, `sonnet` otherwise. High risk = auth or security, payments or money, migrations or schema, contract or API changes, concurrency, cross-service or cross-repo, data loss, or a large diff (over 400 changed lines). Effort `medium`. Re-reviews keep the pick. `/council-review` always uses `opus` at `high`.
+- Pi: no pick. `role-agent` chooses the backend; the effort becomes `--level`.
+
 ## Commands
 
 | Role | Claude Code | Pi |
@@ -32,7 +40,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 | planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `role-agent planner` (GPT-6.3 Astra high; then Gemini 4 Neon, then Kimi K3.1 Pro) |
 | worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` | same |
 | worker-glm (escalation) | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` | same |
-| reviewer | `claude --model opus --effort <medium\|high> --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `role-agent reviewer [--level low\|medium\|high\|xhigh]` (Gemini 4 Neon, default high; falls back to DeepSeek V4 Pro) |
+| reviewer | `claude --model <sonnet\|opus> --effort medium --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `role-agent reviewer [--level low\|medium\|high\|xhigh]` (Gemini 4 Neon, default high; falls back to DeepSeek V4 Pro) |
 | cr | `claude --permission-mode auto` (runs `/cr` itself) | not used: Pi's `/cr` runs `reviewer` and posts the review itself |
 | verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
 
@@ -56,7 +64,7 @@ A council runs 3 members of one role (`planner` or `reviewer`) on different mode
 
 | Member | Claude Code | Pi |
 |---|---|---|
-| 1 | `opus`: the Claude command for the role above (planner: `--model fable`) | reviewer: `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"`. planner: `astra`: `env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 role-agent planner` |
+| 1 | `opus`: the Claude command for the role above (planner: `--model fable`; reviewer: `--model opus --effort high`) | reviewer: `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"`. planner: `astra`: `env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 role-agent planner` |
 | 2 | `deepseek`: `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | reviewer: same. planner: `neon`: `env ROLE_AGENT_BACKEND="agy cursor pi" ROLE_AGENT_OR_MODEL=z-ai/glm-5.4 role-agent planner` |
 | 3 | `kimi`: `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
 

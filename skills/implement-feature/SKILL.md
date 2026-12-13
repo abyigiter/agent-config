@@ -1,12 +1,10 @@
 ---
 name: implement-feature
 description: >-
-  Plan, then implement a new or large full-stack feature. Use when the user
-  asks to implement a feature, build a new flow, ship an epic, or do a
-  cross-cutting change that likely touches API, schema, and UI. Starts in plan
-  mode, does not split a reviewable 20-30 file change into many PRs, does not
-  defer work the user did not defer, skips Playwright/CI polling unless asked,
-  and uses agent-browser for browser checks. Do not use for one-line fixes, PR review, or comment posting.
+  Plans, then implements, a new or large full-stack feature. Use when the user
+  asks to implement a feature, build a new flow, ship an epic, or make a
+  cross-cutting change that touches API, schema, and UI. Not for one-line
+  fixes, PR review, or comment posting.
 ---
 
 # Implement feature
@@ -23,20 +21,16 @@ While coding, also follow `development` (`~/.agents/skills/development/SKILL.md`
 
 ## Defaults (do not ask)
 
+Everything in `development`'s Defaults table applies (full-stack, one PR per repo, no deferral, scoped checks, browser off unless asked, no CI polling). Plus:
+
 | Choice | Default |
 |---|---|
-| Stack | Full-stack (schema, API, UI). Not backend-only, not UI-only. |
-| Plan | Plan mode first. Write the plan. Wait for go-ahead. |
+| Plan | Plan first. Write the plan. Wait for go-ahead. |
 | Repos | Inventory sibling repos the feature needs. Implement every piece. |
-| PR shape | One PR per repo. 20-30 files in one PR is fine if it is one story and reviewable. |
-| Deferral | None, unless he asked. No "follow-up PR" for tests, UI, or the other repo. |
-| Browser | Off unless he asked. When he did, use `agent-browser`, not Playwright. |
-| Checks | Fast, scoped Make targets. No full-monorepo, no lint-full. |
-| CI | Do not poll. He will look and tell you. |
 
 ## 1. Plan mode first
 
-Switch to plan mode before writing code (`SwitchMode` → `plan`).
+Plan before writing code (use the harness's plan mode if it has one).
 
 Do not start implementation until he says go (or "implement", "ship it", "do it").
 
@@ -80,6 +74,6 @@ One PR per repo when the change spans repos. Link them. Ship them together. That
 
 ## 3. Implement
 
-After go-ahead, switch back to agent mode. Follow `development`.
+After go-ahead, implement. Follow `development`.
 
 Follow the plan's execution steps in order. Each step has a verify. Run that verify before the next step.

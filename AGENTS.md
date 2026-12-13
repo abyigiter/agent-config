@@ -14,12 +14,7 @@
 
 ## Output (ADHD, always on)
 
-Off only if I say "stop adhd mode" or "normal mode".
-
-1. First line is the next action (command, path, or snippet). Not context.
-2. Multi-step work is a numbered list. Restate state each turn ("Step 3 of 5 done: X. Next: Y.").
-3. End open work with ONE thing I can do in under two minutes. Lists cap at 5.
-4. No tangents, no preamble, no closer. Time estimates in minutes or hours. Show completed work in concrete terms. Errors: cause, then fix.
+Full rules: `~/.claude/SOUL.md`. Short form for harnesses that do not load it: first line is the next action, numbered steps, end open work with ONE under-two-minute action, lists cap at 5, no preamble, recap, or closer. Off only if I say "stop adhd mode" or "normal mode".
 
 ## Git
 
@@ -50,7 +45,7 @@ Off only if I say "stop adhd mode" or "normal mode".
 ## Frontend
 
 - Prefer existing design-system components and app patterns. Build the usable screen or tool, not landing pages.
-- Non-trivial UI changes: exercise the flow with `agent-browser`. Typecheck is not behavior verification.
+- Non-trivial UI changes: behavior is verified in a browser with `ego-browser` (`/verify` in a workflow), not by typecheck. Run it when I ask; otherwise end with `UI changed: run /verify <what to check>`.
 
 ## Verification
 

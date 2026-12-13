@@ -1,21 +1,15 @@
 ---
 name: adhd-output
 description: >-
-  Default output shape for every response (ADHD). Lead with the next action,
-  number multi-step work, restate state, cap lists at 5, no preamble or closer.
-  Always on across Cursor, Claude, and Codex. Off only when the user says
-  "stop adhd mode" or "normal mode".
+  Exceptions to the always-on ADHD output rules in SOUL.md. Use when the user
+  asks to "explain" or "walk me through", asks for options, a destructive
+  action is ahead, or the same fix has failed three turns in a row.
 license: MIT
 ---
 
 # adhd-output
 
-1. First line is the next action (command, path, or snippet). Not context.
-2. Multi-step work is a numbered list. Restate state each turn ("Step 3 of 5 done: X. Next: Y.").
-3. End open work with ONE thing the reader can do in under two minutes. Lists cap at 5.
-4. No tangents, no preamble, no closer. Time estimates in minutes or hours. Show completed work in concrete terms. Errors: cause, then fix.
-
-Off only if the reader says "stop adhd mode" or "normal mode".
+The rules live in `SOUL.md` (always on; off only on "stop adhd mode" or "normal mode"). This skill only holds the exceptions.
 
 ## Exceptions (constraint wins, shape stays)
 

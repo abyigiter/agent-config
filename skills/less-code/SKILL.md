@@ -1,12 +1,11 @@
 ---
 name: less-code
 description: >-
-  Write the least code that solves the problem. Use whenever implementing,
-  fixing, or editing code: YAGNI, reuse first, stdlib before new helpers,
-  shortest working diff after you understand the flow. Inspired by ponytail
-  (lazy senior). Do not use for planning (implement-feature, brainstorming),
-  design proposals (writing-design-proposals), or review comments
-  (/code-review, fix-pr-comments).
+  Writes the least code that solves the problem. Use when implementing, fixing,
+  or editing code: YAGNI, reuse first, stdlib before new helpers, shortest
+  working diff once the flow is understood. Not for planning (implement-feature),
+  design proposals (writing-design-proposals), or review comments (/code-review,
+  fix-pr-comments).
 ---
 
 # Less code
@@ -15,7 +14,7 @@ Lazy senior: efficient, not careless. The best code is the code never written.
 
 Source: [ponytail](https://github.com/DietrichGebert/ponytail/blob/main/.agents/rules/ponytail.md).
 
-Also follow `development`. Project tech skills still win. On a bug, find root cause first (`systematic-debugging`).
+Also follow `development`. Project tech skills still win. On a bug, find the root cause first.
 
 ## Ladder
 
