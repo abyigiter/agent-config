@@ -29,6 +29,20 @@ echo "== hc-agent"
 echo "== agent-state"
 ./scripts/test-agent-state.sh || fail=1
 
+echo "== agent-run"
+./scripts/test-agent-run.sh || fail=1
+
+echo "== role-result"
+./scripts/test-role-result.sh || fail=1
+
+echo "== antigravity"
+# Each Pi workflow prompt has its Antigravity skill twin.
+for p in pi/prompts/*.md; do
+  n="$(basename "$p" .md)"
+  [[ -f "antigravity/skills/$n/SKILL.md" ]] || { echo "FAIL antigravity/skills/$n/SKILL.md missing (twin of $p)"; fail=1; }
+done
+echo "checked $(find pi/prompts -name '*.md' | wc -l) workflow skills"
+
 echo "== skill frontmatter"
 for d in skills/*/; do
   name="$(basename "$d")"

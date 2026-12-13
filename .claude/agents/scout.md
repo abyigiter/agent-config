@@ -29,3 +29,5 @@ How the pieces connect.
 
 ## Start Here
 Which file to look at first and why.
+
+End with the fenced json result block from your task (Role result in `~/.claude/workflow-panes.md`).

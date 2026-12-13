@@ -52,6 +52,7 @@ rc=0; as check "$d" -- sh -c 'echo boom; exit 3' >/dev/null 2>&1 || rc=$?
 check "check keeps the command's exit code and logs command, output and exit to checks.txt" '[[ $rc == 3 ]] && grep -q "^exit 3$" "$d/checks.txt" && grep -q boom "$d/checks.txt"'
 rc=0; as set "$T" step=1 >/dev/null 2>&1 || rc=$?
 check "set refuses a dir that is not a run dir" '[[ $rc == 2 ]]'
+check "run reuses AGENT_STATE_RUN instead of creating a dir" '[[ "$(AGENT_STATE_RUN="$d" as run implement other)" == "$d" ]]'
 
 mkrepo "$T/inrepo"
 rc=0; (cd "$REPO" && AGENT_STATE_DIR="$T/inrepo/state" "$AS" root >/dev/null 2>&1) || rc=$?

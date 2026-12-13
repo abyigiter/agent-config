@@ -1,0 +1,32 @@
+#!/usr/bin/env zsh
+# Run a workflow headless, for scripts and other orchestrators (Antigravity). Unverified on a real Mac.
+#   agent-run [--pi] <workflow> "<task>" [args...]
+# Creates the run dir (agent-state run) and prints it, then runs the main session non-interactively: claude -p,
+# or pi -p with --pi, with AGENT_STATE_RUN set so the workflow uses that dir and AGENT_RUN=1 so it never waits
+# for an answer. Started from a Herdr terminal, its roles still get live panes. Logs to <dir>/main.log, prints
+# <dir>/report.md, and exits with the run's status: 0 done, 4 blocked (the question is in report.md), 1 otherwise.
+set -euo pipefail
+usage() { sed -n '/^#   agent-run/s/^#   //p' "$0" >&2; exit 2; }
+pi=0
+[[ "${1:-}" == --pi ]] && { pi=1; shift; }
+(( $# >= 2 )) || usage
+wf="$1" task="$2"; shift 2
+as="${0:A:h}/agent-state"
+dir="$("$as" run "$wf" "$task")"
+print -r -- "$dir"
+export AGENT_STATE_RUN="$dir" AGENT_RUN=1
+line="/$wf $task${*:+ $*}"
+rc=0
+if (( pi )); then
+  pi -p "$line" >"$dir/main.log" 2>&1 || rc=$?
+else
+  claude -p "$line" --permission-mode auto >"$dir/main.log" 2>&1 || rc=$?
+fi
+[[ ! -f "$dir/report.md" ]] || cat "$dir/report.md"
+st="$("$as" get "$dir" status 2>/dev/null || true)"
+case "$st" in
+  done) exit 0 ;;
+  blocked) exit 4 ;;
+esac
+print -u2 "agent-run: status ${st:-unknown}, main session exit $rc; log: $dir/main.log"
+exit 1

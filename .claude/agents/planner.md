@@ -43,3 +43,5 @@ The narrowest commands that verify the change (tests by package, file or name; t
 Anything to watch out for.
 
 Keep the plan concrete. The main agent will execute it verbatim.
+
+End with the fenced json result block from your task (Role result in `~/.claude/workflow-panes.md`).

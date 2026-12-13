@@ -27,6 +27,8 @@ ln -sfn "$repo_dir/bin/hc-agent" "$HOME/.local/bin/hc-agent"
 ln -sfn "$repo_dir/bin/hc-grid" "$HOME/.local/bin/hc-grid"
 ln -sfn "$repo_dir/bin/role-agent" "$HOME/.local/bin/role-agent"
 ln -sfn "$repo_dir/bin/agent-state" "$HOME/.local/bin/agent-state"
+ln -sfn "$repo_dir/bin/agent-run" "$HOME/.local/bin/agent-run"
+ln -sfn "$repo_dir/bin/role-result" "$HOME/.local/bin/role-result"
 # Per-repo workflow state and memory live here, never inside a repo.
 mkdir -p "$HOME/.agents/repos"
 if git -C "$HOME/.agents/repos" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -107,8 +109,22 @@ ln -sfn "$repo_dir/pi/models.json" "$HOME/.pi/agent/models.json"
 mkdir -p "$HOME/.pi/agent/prompts"
 ln -sfn "$repo_dir/pi/prompts/"*.md "$HOME/.pi/agent/prompts/"
 
+# ── Antigravity ──────────────────────────────────────────────────────
+# Only when Antigravity is installed. Never replaces a real file or folder of yours.
+if [[ -d "$HOME/.gemini" ]]; then
+  mkdir -p "$HOME/.gemini/config/rules" "$HOME/.gemini/config/skills"
+  for src in "$repo_dir"/antigravity/rules/*.md "$repo_dir"/antigravity/skills/*(/); do
+    case "$src" in */rules/*) dest="$HOME/.gemini/config/rules/${src:t}" ;; *) dest="$HOME/.gemini/config/skills/${src:t}" ;; esac
+    if [[ -e "$dest" && ! -L "$dest" ]]; then
+      print -u2 "install.sh: skipping $dest: not a link"
+      continue
+    fi
+    ln -sfn "$src" "$dest"
+  done
+fi
+
 # Drop links into this repo whose target was removed (renamed or deleted workflows, agents, extensions, skills).
-for l in "$HOME"/.pi/agent/{agents,prompts,extensions}/*(N@) "$HOME"/.claude/{agents,commands}/*(N@) "$HOME"/{.agents,.claude,.codex}/skills/*(N@); do
+for l in "$HOME"/.pi/agent/{agents,prompts,extensions}/*(N@) "$HOME"/.claude/{agents,commands}/*(N@) "$HOME"/{.agents,.claude,.codex}/skills/*(N@) "$HOME"/.gemini/config/{rules,skills}/*(N@); do
   [[ ! -e "$l" && "$(readlink "$l")" == "$repo_dir"/* ]] && rm -f "$l"
 done
 # Pi already loads ~/AGENTS.md via the cwd chain; a ~/.pi/agent/AGENTS.md copy would double-load.

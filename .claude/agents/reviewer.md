@@ -31,3 +31,5 @@ Output format:
 One line, exactly `BLOCK`, `OK`, or `OK with notes`, then a short reason.
 
 Be specific with file paths and line numbers. If nothing blocks, say so plainly.
+
+End with the fenced json result block from your task (Role result in `~/.claude/workflow-panes.md`).

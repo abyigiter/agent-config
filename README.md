@@ -121,6 +121,8 @@ No `local/` folder? Clone stays generic. That is the point.
 ~/.claude/skills/<skill>
 ~/.local/bin/hc-agent
 ~/.local/bin/agent-state
+~/.local/bin/agent-run
+~/.local/bin/role-result
 ~/.agents/repos/               (created empty; per-repo state and memory)
 ~/.claude/agents/*.md
 ~/.claude/commands/*.md
@@ -133,6 +135,8 @@ No `local/` folder? Clone stays generic. That is the point.
 ~/.pi/agent/settings.json
 ~/.pi/agent/models.json
 ~/.pi/agent/prompts/*.md
+~/.gemini/config/rules/agent-config.md        (if ~/.gemini exists; Antigravity)
+~/.gemini/config/skills/<workflow>            (if ~/.gemini exists; Antigravity)
 ```
 
 The installer also removes links into this repo whose file was deleted (a dropped workflow, agent or skill).
@@ -144,6 +148,10 @@ Pi reads skills from `~/.agents/skills` natively too. Its MCPs mirror the OpenCo
 ## Workflows
 
 One definition per workflow, in `.claude/commands/`; Pi runs the same file with its own models. The main session drives every chain: it runs one role per stage (a Herdr pane, or a fresh process outside Herdr), waits for its report, and passes it into the next stage's task. `scout`, `planner`, and `reviewer` are read-only recon and review; `worker` is the only role that edits files and run the checks.
+
+### `/do`
+
+`/do <task>` picks the workflow for you: a symptom goes to `/debug`, tests for existing code to `/test-gap`, a manifest or rollout check to `/rollout-check`, a plan with no change to `/scout-and-plan`, any other change (or `plan=`) to `/implement`. It prints `Route: <workflow> - <reason>`, then runs it with the same arguments, so `ship`, `plan=` and `resume` pass through; models come from that workflow's own picks. Sources: [Claude Code](.claude/commands/do.md) · [Pi](pi/prompts/do.md)
 
 ### `/implement`
 
@@ -160,7 +168,7 @@ flowchart LR
 
 Before the planner, the session classifies the task. Clear goal, scope, and done-criteria: it prints `Classifier: ready` and moves on. Thin: it runs the `grilling` skill on the open decisions only. The planner always writes acceptance criteria, and the reviewer sees only the task and those criteria, never the worker's output.
 
-On BLOCK (bugs, design issues, or an unmet criterion) the worker fixes in the same pane and a fresh reviewer looks again; if it still blocks, the second round goes to GLM 5.4 in a fresh `worker-glm` pane. At most 2 rounds, then it stops and asks you. This replaced `/implement-and-review`.
+On BLOCK (bugs, design issues, or an unmet criterion) the worker fixes in the same pane and a fresh reviewer looks again; if it still blocks, the escalation ladder takes over: one fresh attempt per stronger tier (Claude Code: Sonnet, then Opus; Pi and Antigravity: GLM 5.4, then DeepSeek V4 Pro), recorded as `tier` in `state.md`. A blocked or errored worker and checks that fail twice climb the same ladder. After the top tier it stops and asks you. This replaced `/implement-and-review`.
 
 After the worker, the main session runs the plan's checks itself (`agent-state check` writes the commands and exit codes to `checks.txt` in the run dir) and hands that file to the reviewer as evidence. Every edit workflow ends with the same closing report: diff stat, acceptance criteria, checks with exit codes, unverified, next action.
 
@@ -171,7 +179,7 @@ Flags:
 - `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
 - `verify`: after review, runs `/verify` with the plan's acceptance criteria; failures go back to the worker once. Without it, a UI diff ends with a `/verify` hint.
 
-Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; a second fix round escalates to GLM 5.4 (`worker-glm`). Planner in Pi: GPT-6.3 Astra on Codex through `bin/role-agent`, then Gemini 4 Neon (agy, then Cursor), then Kimi K3.1 Pro on OpenRouter; in Claude Code the session picks Fable for high-level architecture work and Opus for everything else. Reviewer in Pi: the Gemini 4 Neon chain without Astra, ending at DeepSeek V4 Pro; in Claude Code Sonnet 5.5 medium, or Opus 5.5 medium when the diff is high risk (auth or security, money, migrations or schema, contract or API changes, concurrency, cross-service, data loss, over 400 changed lines).
+Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; escalation tiers are in the ladder above. Planner in Pi: GPT-6.3 Astra on Codex through `bin/role-agent`, then Gemini 4 Neon (agy, then Cursor), then Kimi K3.1 Pro on OpenRouter; in Claude Code the session picks Fable for high-level architecture work and Opus for everything else. Reviewer in Pi: the Gemini 4 Neon chain without Astra, ending at DeepSeek V4 Pro; in Claude Code Sonnet 5.5 medium, or Opus 5.5 medium when the diff is high risk (auth or security, money, migrations or schema, contract or API changes, concurrency, cross-service, data loss, over 400 changed lines).
 
 Sources: [Claude Code](.claude/commands/implement.md) · [Pi](pi/prompts/implement.md)
 
@@ -271,6 +279,8 @@ Nothing a workflow writes goes into the repo (company repos often cannot hold yo
   runs/<workflow>-<task-slug>-<timestamp>/    role prompt and out files, state.md (step reached, plan, reviewer pick, branch), checks.txt
 ```
 
+Every role ends its report with a fenced json result (`status` ok, blocked or error, `files`, `ac`, `blocker`, `learned`, and `verdict` for reviewers). `bin/role-result <out-file> [field]` validates it and prints a field; the main session branches on those fields instead of parsing prose.
+
 Claude Code and Pi use the same paths and file names. `agent-state` refuses to write inside a git work tree, so state never lands in a repo. No migration: old `~/.agents/factory/<slug>/` dirs keep working for factory-lite, and `/tmp` or scratchpad files from earlier runs are not picked up.
 
 ## Herdr panes
@@ -288,6 +298,7 @@ Inside the [Herdr](https://herdr.dev) desktop app (`HC_TERMINAL_ID` is set), eve
 ```bash
 hc-agent [--fresh] [--place right|down] [--of <terminal>] <role> <prompt-file> <out-file> -- <agent cmd...>
 hc-agent close <role>... | --all
+hc-agent --no-wait ... ; hc-agent wait <handle>...   # parallel roles, e.g. one scout per repo
 ```
 
 - The agent writes its report to `<out-file>`; `hc-agent` prints it and returns.
@@ -295,6 +306,7 @@ hc-agent close <role>... | --all
 - Panes stay open. Calling the same role again sends the new task into its pane, keeping its context, so the main session can say "tell worker to also fix X". `--fresh` replaces the pane. Workflows use `--fresh` on each role's first call per run and always for the reviewer, so the review stays blind.
 - Scout and planner panes (council planners too) close themselves once their report is in, and the grid is redone. Worker, reviewer and other panes stay open for fix rounds and steering until you close them or ask for `hc-agent close <role>` / `hc-agent close --all` (the end-of-run cleanup). `HC_AGENT_CLOSE_DONE` sets which roles auto-close (default `scout planner`).
 - If an agent goes idle without writing its report, it gets one reminder, then `hc-agent` exits 1 with the agent's last screen. If it is blocked on a question or permission prompt (or errored), `hc-agent` prints the screen and exits 4 without sending anything: answer in the pane, then call again. Exit 3 means "not in Herdr" or "called from inside an agent pane" (`HC_AGENT_ROLE` is set in every pane, so a pane's own workflows don't open nested panes); callers fall back. `HC_AGENT_TIMEOUT` (default 3600s) caps the wait.
+- `--no-wait` starts a role in the background and prints a handle; `hc-agent wait <h>...` prints every report and exits 4 if any role is blocked, else with the first failure. Workflows use it for parallel scouts (one per area, only when a task spans repos; one scout stays the default).
 - Parallel calls (a council) are fine: `hc-agent` takes a per-tab lock while it places and labels a pane, so three panes started at once still form the grid.
 - The grid grows with the pane count: 2x2 up to 4 panes, 3 columns at 5-9, 4 at 10-16, sizes evened out (`bin/hc-grid`). Adding a column parks and re-adds the agent panes, which needs the tab on screen; a hidden tab keeps its columns and stacks new panes, so your view never jumps.
 - Panes are not children of the main session: if it dies mid-run, they stay until closed.
@@ -309,7 +321,8 @@ Commands and rules: [`.claude/workflow-panes.md`](.claude/workflow-panes.md). Ro
 | `scout` | DeepSeek V4.1 Flash (via `pi`) | same | no |
 | `planner` | Opus 5.5; Fable 5.2 for high-level architecture work | GPT-6.3 Astra high on Codex, then Gemini 4 Neon (agy, then Cursor), then Kimi K3.1 Pro | no |
 | `worker` | DeepSeek V4.1 Flash Nitro, high thinking (via `pi`). Runs only targeted tests for what it changed; CI runs the rest. | same | yes |
-| `worker-glm` | GLM 5.4 (via `pi`), `/implement`'s second fix round only | same | yes |
+| `worker-sonnet`, `worker-opus` | Escalation tiers 2 and 3: Sonnet, Opus | not used | yes |
+| `worker-glm`, `worker-pro` | not used | Escalation tiers 2 and 3: GLM 5.4, DeepSeek V4 Pro (via `pi`) | yes |
 | `reviewer` | Sonnet 5.5, Opus 5.5 for high-risk diffs (risk list in [`workflow-panes.md`](.claude/workflow-panes.md)); medium effort | Gemini 4 Neon high: agy, then Cursor, then DeepSeek V4 Pro | no |
 | `verifier` | DeepSeek V4.1 Flash Nitro (via `pi`) + ego-browser | same | no |
 | council members | Opus/Fable, DeepSeek V4 Pro, Kimi K3.1 Pro | planners: GPT-6.3 Astra, Gemini 4 Neon, Kimi K3.1 Pro; reviewers: GLM 5.4, DeepSeek V4 Pro, Kimi K3.1 Pro | no |
@@ -331,6 +344,7 @@ Same names and arguments on both platforms.
 /verify signup form shows the new error state           # verifier pane checks it in ego-browser, screenshots + PASS/FAIL
 /cr high 42                                               # Claude Code: built-in /code-review + --comment; Pi: Gemini 4 Neon reviewer. Both post ONE review
 /fix-pr-reviews 42 push                                  # scout -> planner -> worker -> main session approves -> commit, push, reply, resolve
+/do the signup form accepts empty emails ship            # picks the workflow (here /debug), prints Route: ..., runs it
 /debug 502 on POST /transfers after deploy             # scout -> planner (ranked hypotheses) -> worker (check, then fix)
 /test-gap                                                # reviewer finds untested changes -> worker writes tests only
 /rollout-check apps/api                                  # scout -> reviewer, read-only dev/stg drift and rollout risk
@@ -338,6 +352,19 @@ Same names and arguments on both platforms.
 
 - A local plugin's `guard-agent-model-pin` hook (if installed; employer-specific plugins stay in `local/`) blocks Agent calls that don't pass `model`. That parameter only takes aliases and overrides the frontmatter, so the commands pass `opus` / `fable` explicitly. The frontmatter full IDs still apply when you call an agent directly without the hook.
 - `haiku` resolves to Haiku 4.5 by default. To get 5.5, set `"env": { "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5" }` in the machine-local `~/.claude/settings.json` (not in the repo).
+
+## Headless runs
+
+`agent-run [--pi] <workflow> "<task>" [args]` runs a whole workflow without a chat: it creates the run dir, prints it, runs the main session as `claude -p` (or `pi -p`), writes `main.log` and `report.md` there, and exits 0 when the run ends done, 4 when it is blocked (the question is in `report.md`; headless runs never wait for an answer), 1 otherwise. Start it from a Herdr terminal and its roles still get live panes. Unverified: it has only run against fake `claude`/`pi` binaries, not on a real Mac.
+
+## Antigravity
+
+[Antigravity](https://antigravity.google/docs) can be the orchestrator too. Its roles are the Pi column of [`workflow-panes.md`](.claude/workflow-panes.md): the same models, `role-agent` chains (planner Astra, then Neon, then Kimi; reviewer the Neon chain ending at DeepSeek V4 Pro), scout and worker models, escalation ladder and risk rules, launched with `hc-agent` or the Pi fallback. `install.sh` links, when `~/.gemini` exists:
+
+- `antigravity/rules/agent-config.md` to `~/.gemini/config/rules/`: an always-on global rule that inlines `~/AGENTS.md` and points at the workflows.
+- `antigravity/skills/<workflow>/SKILL.md` to `~/.gemini/config/skills/`: one skill per Pi prompt, the same thin wrapper (`/implement`, `/do`, ...). Skills replace Antigravity's deprecated workflows; `check.sh` fails if a Pi prompt has no twin.
+
+It never replaces a real file or folder there. Machine-local, by hand: Antigravity runs terminal commands in a sandbox without network or access outside the workspace, so allow the workflow commands (Settings > Permissions in the app, or `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` for the CLI), e.g. `command(hc-agent)`, `command(agent-state)`, `command(agent-run)`, `command(role-result)`, `command(role-agent)`, `command(pi)`. Commands with `$(...)` (the scout command) need an exact match, so expect a prompt for those. Unverified: none of this has run in Antigravity yet; Antigravity's terminal is not a Herdr pane, so roles use the Pi fallback unless it was started from Herdr.
 
 ## Not in this repo
 
