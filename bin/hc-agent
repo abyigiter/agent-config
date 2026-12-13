@@ -10,7 +10,12 @@
 #   --of/--place override.
 # Exit 3: not inside the Herdr app, or called from inside an hc-agent pane
 #   (HC_AGENT_ROLE set: no nested panes); callers fall back to subagents.
+# Exit 4: the agent is blocked (a question or permission prompt) or errored. Its screen is printed,
+#   the pane stays open: answer it there, then call again. It is never sent a task or reminder.
 # HC_AGENT_TIMEOUT: seconds before giving up (default 3600); the prompt tells the agent this budget.
+# HC_AGENT_CLOSE_DONE: roles whose pane closes after their report (default "scout planner", and
+#   scout-* / planner-* for councils). Workers, reviewer and the rest stay open for fix rounds and steering.
+# HC_AGENT_POLL: seconds between status checks (default 5).
 # The report ends with "Blocked: none|<reason>"; a real blocker is echoed to stderr.
 set -euo pipefail
 
@@ -21,6 +26,42 @@ set -euo pipefail
 reports() { hc get "$1" --json | python3 -c 'import sys, json; sys.exit(0 if (json.load(sys.stdin).get("status") or {}).get("state") else 1)'; }
 
 label() { hc get "$1" --json | K="$2" python3 -c 'import os, sys, json; d = json.load(sys.stdin); print(d["labels"].get(os.environ["K"], "") if d["state"] == "live" else "")'; }
+
+# Parallel callers (council) would count the same panes and split the same spot: serialize placement per tab.
+# A lock older than 2 minutes belongs to a killed hc-agent: remove it.
+lock="${TMPDIR:-/tmp}/hc-agent-$HC_TERMINAL_ID.lock"
+held=0
+trap '(( held )) && rmdir "$lock" 2>/dev/null || true' EXIT  # not inside take_lock: zsh runs a function's EXIT trap when it returns
+take_lock() {
+  for _ in {1..120}; do
+    mkdir "$lock" 2>/dev/null && { held=1; return; }
+    [[ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]] && rmdir "$lock" 2>/dev/null
+    sleep 0.5
+  done
+  true
+}
+free_lock() { rmdir "$lock" 2>/dev/null; held=0; true; }
+
+# Status comes from the agent's OSC reports to hc; agents that don't report fall back to the timeout.
+status() { hc get "${1:-$t}" --json | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["state"], (d.get("status") or {}).get("state") or "none")'; }
+# blocked/error: a person is needed. Show the screen and stop; typing anything would answer its dialog.
+needs_you() {
+  print -u2 "hc-agent: $role is $1 ($t) and needs you. Last screen:"; hc read "$t" | tail -40 >&2
+  print -u2 "hc-agent: answer it in the pane or with hc attach $t, then call again"; exit 4
+}
+check_stuck() { local s a; read -r s a <<<"$(status)"; [[ "$a" != (blocked|error) ]] || needs_you "$a"; }
+# Close a finished role's pane (HC_AGENT_CLOSE_DONE) and regrid, so its slot is not left empty.
+close_done() {
+  local r; for r in ${=HC_AGENT_CLOSE_DONE:-scout planner}; do [[ "$role" == "$r" || "$role" == "$r"-* ]] && break; r=""; done
+  [[ -n "$r" ]] || return 0
+  hc kill "$t" >/dev/null 2>&1 || true
+  regrid "$t"
+}
+# Wait until the killed terminal $1 is gone (kill is async), then regrid so no slot is left empty.
+regrid() {
+  for _ in {1..10}; do [[ -n "${1:-}" && "$(status "$1" 2>/dev/null)" == live* ]] || break; sleep 0.3; done
+  take_lock; hc-grid fit || print -u2 "hc-agent: regrid failed, layout left as is"; free_lock
+}
 
 # "<terminal> <role>" for every live hc-agent pane in the caller's tab.
 role_panes() {
@@ -42,6 +83,7 @@ close_role() { role_panes | while read -r t r; do [[ "$1" == --all || "$r" == "$
 if [[ "${1:-}" == close ]]; then
   shift; (( $# )) || { print -u2 "usage: hc-agent close <role>... | --all"; exit 2; }
   for r in "$@"; do close_role "$r"; done
+  sleep 1; regrid
   exit 0
 fi
 
@@ -75,14 +117,13 @@ t="$(role_panes | awk -v r="$role" '$2 == r { print $1; exit }')"
 
 if [[ -n "$t" ]]; then
   # Reuse: let it finish whatever it is doing, then hand it the next task.
+  check_stuck
   reports "$t" && { hc wait "$t" --timeout "${HC_AGENT_TIMEOUT:-3600}" >/dev/null 2>&1 || true; }
-  hc send "$t" "$prompt" >/dev/null
+  check_stuck
+  hc send "$t" "$prompt" >/dev/null || { print -u2 "hc-agent: could not send the task to $t. Last screen:"; hc read "$t" | tail -40 >&2; exit 1; }
   print -u2 "hc-agent: $role reused ($t)"
 else
-  # Parallel callers (council) would count the same panes and split the same spot: serialize placement per tab.
-  lock="${TMPDIR:-/tmp}/hc-agent-$HC_TERMINAL_ID.lock"
-  for _ in {1..120}; do mkdir "$lock" 2>/dev/null && break; sleep 0.5; done
-  trap 'rmdir "$lock" 2>/dev/null' EXIT
+  take_lock
   if [[ -z "$place" && "$of" == "$HC_TERMINAL_ID" ]]; then
     # Grid slot from hc-grid: row-major, caller top-left, agents oldest first.
     read -r of place <<<"$(hc-grid slot)"; grid=1
@@ -109,14 +150,12 @@ for s in json.load(sys.stdin)["spaces"]:
   herdr-app do pane.rename "{\"pane\":\"$new_pane\",\"name\":\"$role\"}" >/dev/null 2>&1 || true
   # Regrid (3 columns at 5 panes, 4 at 10) and even out sizes; only when this tab is on screen.
   (( ${grid:-0} )) && { hc-grid fit || print -u2 "hc-agent: regrid failed, layout left as split"; }
-  rmdir "$lock" 2>/dev/null; trap - EXIT
+  free_lock
   print -u2 "hc-agent: $role started as $t, $place of $of"
 fi
 print -u2 "hc-agent: steer it in its pane or with hc attach $t; close with hc-agent close $role"
 
-# Status comes from the agent's OSC reports to hc; agents that don't report fall back to the timeout.
-status() { hc get "$t" --json | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["state"], (d.get("status") or {}).get("state") or "none")'; }
-deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} )) since=$SECONDS idle=0 nudged=0
+deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} )) since=$SECONDS idle=0 nudged=0 stuck=0
 until [[ -s "$out" ]]; do
   read -r state agent <<<"$(status)"
   if [[ "$state" != live ]]; then
@@ -124,6 +163,9 @@ until [[ -s "$out" ]]; do
     [[ -s "$out" ]] && break
     print -u2 "hc-agent: $t exited before writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
   fi
+  if [[ "$agent" == (blocked|error) ]]; then  # twice in a row, so a status flicker is not a blocker
+    if (( ++stuck >= 2 )); then needs_you "$agent"; fi
+  else stuck=0; fi
   # Idle with no report (after a 20s start grace): remind once, then fail so the operator hears about it.
   [[ "$agent" == (idle|done) ]] && (( SECONDS - since > 20 )) && (( ++idle )) || idle=0
   if (( idle >= 3 )); then
@@ -134,11 +176,12 @@ until [[ -s "$out" ]]; do
     nudged=1 since=$SECONDS idle=0
   fi
   (( SECONDS < deadline )) || { print -u2 "hc-agent: timeout, $t left running"; exit 124; }
-  sleep 5
+  sleep "${HC_AGENT_POLL:-5}"
 done
 
 # Let it finish the turn that wrote the file so the next send lands on an idle prompt.
 reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
 blocked="$(grep -E '^[[:space:]*_`-]*Blocked:' "$out" | tail -1 | sed -E 's/^[^B]*//; s/[`*_]//g' || true)"
 [[ -n "$blocked" && ! "$blocked" =~ '^Blocked: *(none|no|n/a)\.? *$' ]] && print -u2 "hc-agent: $role $blocked"
+close_done
 cat "$out"

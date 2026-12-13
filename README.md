@@ -254,7 +254,7 @@ Sources: debug ([Claude Code](.claude/commands/debug.md) · [Pi](pi/prompts/debu
 
 ## Herdr panes
 
-Inside the [Herdr](https://herdr.dev) desktop app (`HC_TERMINAL_ID` is set), every workflow (including `/cr`) runs each role as a live pane in the current tab through `bin/hc-agent`, instead of as a hidden subagent. You can watch every role work and type into its pane to steer it. Outside Herdr, it falls back to subagents. The rules and per-platform commands live in one file, [`.claude/workflow-panes.md`](.claude/workflow-panes.md), which every workflow reads. Outside a workflow, asking for panes ("fix these 10 bugs in panes") loads the [`panes`](skills/panes/SKILL.md) skill: it groups the tasks by the files they touch, runs up to 4 worker panes at once, then one reviewer pane on the whole diff.
+Inside the [Herdr](https://herdr.dev) desktop app (`HC_TERMINAL_ID` is set), every workflow (including `/cr`) runs each role as a live pane in the current tab through `bin/hc-agent`, instead of as a hidden subagent. You can watch every role work and type into its pane to steer it. Outside Herdr, it falls back to subagents (Claude Code) or plain `pi -p` runs (Pi), one role at a time. The rules and per-platform commands live in one file, [`.claude/workflow-panes.md`](.claude/workflow-panes.md), which every workflow reads. Outside a workflow, asking for panes ("fix these 10 bugs in panes") loads the [`panes`](skills/panes/SKILL.md) skill: it groups the tasks by the files they touch, runs up to 4 worker panes at once, then one reviewer pane on the whole diff.
 
 ```text
 ┌────────────┬────────────┐
@@ -272,12 +272,12 @@ hc-agent close <role>... | --all
 - The agent writes its report to `<out-file>`; `hc-agent` prints it and returns.
 - `hc-agent` adds `--name <role>` to the agent command (pi and claude both take it), so the Herdr sidebar lists the pane as `π - worker - <dir>` or `✳ reviewer` instead of the session title.
 - Panes stay open. Calling the same role again sends the new task into its pane, keeping its context, so the main session can say "tell worker to also fix X". `--fresh` replaces the pane. Workflows use `--fresh` on each role's first call per run and always for the reviewer, so the review stays blind.
-- Panes close only when you close them or ask for `hc-agent close`.
-- If an agent goes idle without writing its report, it gets one reminder, then `hc-agent` exits 1 with the agent's last screen. Exit 3 means "not in Herdr" or "called from inside an agent pane" (`HC_AGENT_ROLE` is set in every pane, so a pane's own workflows don't open nested panes); callers fall back. `HC_AGENT_TIMEOUT` (default 3600s) caps the wait.
+- Scout and planner panes (council planners too) close themselves once their report is in, and the grid is redone. Worker, reviewer and other panes stay open for fix rounds and steering until you close them or ask for `hc-agent close <role>` / `hc-agent close --all` (the end-of-run cleanup). `HC_AGENT_CLOSE_DONE` sets which roles auto-close (default `scout planner`).
+- If an agent goes idle without writing its report, it gets one reminder, then `hc-agent` exits 1 with the agent's last screen. If it is blocked on a question or permission prompt (or errored), `hc-agent` prints the screen and exits 4 without sending anything: answer in the pane, then call again. Exit 3 means "not in Herdr" or "called from inside an agent pane" (`HC_AGENT_ROLE` is set in every pane, so a pane's own workflows don't open nested panes); callers fall back. `HC_AGENT_TIMEOUT` (default 3600s) caps the wait.
 - Parallel calls (a council) are fine: `hc-agent` takes a per-tab lock while it places and labels a pane, so three panes started at once still form the grid.
 - The grid grows with the pane count: 2x2 up to 4 panes, 3 columns at 5-9, 4 at 10-16, sizes evened out (`bin/hc-grid`). Adding a column parks and re-adds the agent panes, which needs the tab on screen; a hidden tab keeps its columns and stacks new panes, so your view never jumps.
 - Panes are not children of the main session: if it dies mid-run, they stay until closed.
-- Long agent runs started by hand or by another bot (`pi -p ...`, `claude -p ...`) are worth starting inside a Herdr pane too: Herdr tracks each agent as working, blocked, done, or idle, and can notify with toasts when one finishes or needs input.
+- Long agent runs started by hand or by another bot (`pi -p ...`, `claude -p ...`) are worth starting inside a Herdr pane too: Herdr tracks each agent as working, blocked, done, or idle, and the app plays a sound and notifies when one finishes or needs input (Settings > Alerts: in-app toasts or system notifications; `sounds` and `notifications` in `~/.config/herdr-app/settings.json`).
 
 ## Roles and models
 
