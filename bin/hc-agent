@@ -15,7 +15,8 @@
 # HC_AGENT_TIMEOUT: seconds before giving up (default 3600); the prompt tells the agent this budget.
 # HC_AGENT_CLOSE_DONE: roles whose pane closes after their report (default "scout planner", and
 #   scout-* / planner-* for councils). Workers, reviewer and the rest stay open for fix rounds and steering.
-# HC_AGENT_POLL: seconds between status checks (default 5).
+# HC_AGENT_POLL: longest wait between checks of the report file (default 30). The wait itself ends on
+#   an hc status event, so a report, a blocker or an exit is seen at once; the file write emits no event.
 # The report ends with "Blocked: none|<reason>"; a real blocker is echoed to stderr.
 set -euo pipefail
 
@@ -30,8 +31,10 @@ label() { hc get "$1" --json | K="$2" python3 -c 'import os, sys, json; d = json
 # Parallel callers (council) would count the same panes and split the same spot: serialize placement per tab.
 # A lock older than 2 minutes belongs to a killed hc-agent: remove it.
 lock="${TMPDIR:-/tmp}/hc-agent-$HC_TERMINAL_ID.lock"
-held=0
-trap '(( held )) && rmdir "$lock" 2>/dev/null || true' EXIT  # not inside take_lock: zsh runs a function's EXIT trap when it returns
+held=0 evpid=
+# Not inside a function: zsh runs a function's EXIT trap when it returns. Also stops the hc events stream.
+trap '[[ -z "$evpid" ]] || kill "$evpid" 2>/dev/null; (( held )) && rmdir "$lock" 2>/dev/null; true' EXIT
+trap 'exit 143' TERM INT HUP
 take_lock() {
   for _ in {1..120}; do
     mkdir "$lock" 2>/dev/null && { held=1; return; }
@@ -61,6 +64,18 @@ close_done() {
 regrid() {
   for _ in {1..10}; do [[ -n "${1:-}" && "$(status "$1" 2>/dev/null)" == live* ]] || break; sleep 0.3; done
   take_lock; hc-grid fit || print -u2 "hc-agent: regrid failed, layout left as is"; free_lock
+}
+
+zmodload zsh/datetime
+# Block up to $1 seconds for the next status, finished, lost or removed event of $t (read from the
+# coprocess below); title, size and foreground events are skipped. Returns on any of them, on the
+# timeout, or when the stream ends (then it sleeps instead of spinning).
+wake() {
+  local l left end=$(( EPOCHREALTIME + $1 ))
+  while (( (left = end - EPOCHREALTIME) > 0 )); do
+    read -r -t "$left" -p l || { kill -0 "$evpid" 2>/dev/null || sleep "$left"; return 0; }
+    [[ "$l" == *'"type":"'(status|finished|lost|removed)'"'* ]] && return 0
+  done
 }
 
 # "<terminal> <role>" for every live hc-agent pane in the caller's tab.
@@ -155,7 +170,10 @@ for s in json.load(sys.stdin)["spaces"]:
 fi
 print -u2 "hc-agent: steer it in its pane or with hc attach $t; close with hc-agent close $role"
 
-deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} )) since=$SECONDS idle=0 nudged=0 stuck=0
+# Subscribe before the first status read, so no change falls between the two.
+coproc hc events --terminal "$t" --json
+evpid=$!
+deadline=$(( SECONDS + ${HC_AGENT_TIMEOUT:-3600} )) since=$SECONDS nudged=0 stuck_at="" idle_at=""
 until [[ -s "$out" ]]; do
   read -r state agent <<<"$(status)"
   if [[ "$state" != live ]]; then
@@ -163,21 +181,30 @@ until [[ -s "$out" ]]; do
     [[ -s "$out" ]] && break
     print -u2 "hc-agent: $t exited before writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
   fi
-  if [[ "$agent" == (blocked|error) ]]; then  # twice in a row, so a status flicker is not a blocker
-    if (( ++stuck >= 2 )); then needs_you "$agent"; fi
-  else stuck=0; fi
-  # Idle with no report (after a 20s start grace): remind once, then fail so the operator hears about it.
-  [[ "$agent" == (idle|done) ]] && (( SECONDS - since > 20 )) && (( ++idle )) || idle=0
-  if (( idle >= 3 )); then
-    if (( nudged )); then
-      print -u2 "hc-agent: $t went idle without writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
+  now=$SECONDS
+  if [[ "$agent" == (blocked|error) ]]; then  # must last 3s, so a status flicker is not a blocker
+    [[ -n "$stuck_at" ]] || stuck_at=$now
+    if (( now - stuck_at >= 3 )); then needs_you "$agent"; fi
+  else stuck_at=""; fi
+  # Idle with no report (after a 20s start grace, for 10s): remind once, then fail so the operator hears about it.
+  if [[ "$agent" == (idle|done) ]] && (( now - since > 20 )); then
+    [[ -n "$idle_at" ]] || idle_at=$now
+    if (( now - idle_at >= 10 )); then
+      if (( nudged )); then
+        print -u2 "hc-agent: $t went idle without writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
+      fi
+      hc send "$t" "You stopped without writing your report. Write your complete final report to $out now." >/dev/null
+      nudged=1 since=$now idle_at=""
     fi
-    hc send "$t" "You stopped without writing your report. Write your complete final report to $out now." >/dev/null
-    nudged=1 since=$SECONDS idle=0
-  fi
+  else idle_at=""; fi
   (( SECONDS < deadline )) || { print -u2 "hc-agent: timeout, $t left running"; exit 124; }
-  sleep "${HC_AGENT_POLL:-5}"
+  # Next look: on the next event, or after at most HC_AGENT_POLL (the report file emits none), or 3s while a blocker or idle is being confirmed.
+  w=${HC_AGENT_POLL:-30}
+  [[ -z "$stuck_at$idle_at" ]] || (( w <= 3 )) || w=3
+  (( deadline - SECONDS >= w )) || w=$(( deadline - SECONDS ))
+  wake "$w"
 done
+kill "$evpid" 2>/dev/null || true; evpid=
 
 # Let it finish the turn that wrote the file so the next send lands on an idle prompt.
 reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
