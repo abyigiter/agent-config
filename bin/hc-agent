@@ -4,6 +4,10 @@
 # with the same role sends the new task into that pane, keeping its context.
 #   hc-agent [--fresh] [--place right|down] [--of <terminal>] <role> <prompt-file> <out-file> -- <agent cmd...>
 #   hc-agent close <role>... | --all
+#   hc-agent --no-wait [flags] <role> <prompt-file> <out-file> -- <agent cmd...>   start it in the background, print a handle
+#   hc-agent wait <handle>...   wait for those roles: print each report, exit 4 if any is blocked, else the first failure, else 0
+# --no-wait runs this same script in the background, so placement, events and exit codes are unchanged; a parallel
+#   fan-out (scouts, council) is several --no-wait calls and one wait.
 # --fresh: close this tab's pane for <role> first and start a new one.
 # Layout (bin/hc-grid): a row-major grid, caller top-left: 2x2 up to 4 panes, 3 columns
 #   at 5-9, 4 at 10-16, sizes evened out. Regrids only while the tab is on screen.
@@ -19,6 +23,24 @@
 #   an hc status event, so a report, a blocker or an exit is seen at once; the file write emits no event.
 # The report ends with "Blocked: none|<reason>"; a real blocker is echoed to stderr.
 set -euo pipefail
+
+if [[ "${1:-}" == wait ]]; then
+  shift; (( $# )) || { print -u2 "usage: hc-agent wait <handle>..."; exit 2; }
+  for h in "$@"; do [[ -f "$h/pid" ]] || { print -u2 "hc-agent: not a handle: $h"; exit 2; }; done
+  worst=0
+  for h in "$@"; do
+    until [[ -f "$h/rc" ]]; do
+      sleep 0.5
+      # A run killed before it could record its exit code counts as a failure.
+      kill -0 "$(<"$h/pid")" 2>/dev/null || [[ -f "$h/rc" ]] || { print 1 >"$h/rc"; print "hc-agent: background run ended without an exit code" >>"$h/err"; }
+    done
+    rc="$(<"$h/rc")"
+    print -r -- "=== $(<"$h/role") exit $rc ($(<"$h/outfile"))"
+    cat "$h/out"; cat "$h/err" >&2
+    if (( rc == 4 )); then worst=4; elif (( rc != 0 && worst == 0 )); then worst=$rc; fi
+  done
+  exit "$worst"
+fi
 
 [[ -n "${HC_TERMINAL_ID:-}" ]] || { print -u2 "hc-agent: not in Herdr"; exit 3; }
 [[ -z "${HC_AGENT_ROLE:-}" ]] || { print -u2 "hc-agent: inside the $HC_AGENT_ROLE pane, no nested panes"; exit 3; }
@@ -102,10 +124,11 @@ if [[ "${1:-}" == close ]]; then
   exit 0
 fi
 
-fresh=0 place="" of="$HC_TERMINAL_ID"
+all=("$@") nowait=0 fresh=0 place="" of="$HC_TERMINAL_ID"
 while [[ "${1:-}" == --* && "$1" != "--" ]]; do
   case "$1" in
     --fresh) fresh=1; shift ;;
+    --no-wait) nowait=1; shift ;;
     --place) place="$2"; shift 2 ;;
     --of) of="$2"; shift 2 ;;
     *) print -u2 "hc-agent: unknown flag $1"; exit 2 ;;
@@ -117,6 +140,15 @@ role="$1" prompt_file="$2" out="${3:A}"; shift 4
 [[ -z "$place" || "$place" == (right|down) ]] || { print -u2 "hc-agent: --place is right or down"; exit 2; }
 [[ -f "$prompt_file" ]] || { print -u2 "hc-agent: no prompt file $prompt_file"; exit 2; }
 herdr-app ls >/dev/null 2>&1 || { print -u2 "hc-agent: Herdr app not running"; exit 3; }
+
+if (( nowait )); then
+  h="$(mktemp -d "${TMPDIR:-/tmp}/hc-agent-run.XXXXXX")"
+  print -r -- "$role" >"$h/role"; print -r -- "$out" >"$h/outfile"
+  ( "${0:A}" "${(@)all:#--no-wait}" </dev/null >"$h/out" 2>"$h/err" && r=0 || r=$?; print "$r" >"$h/rc.tmp"; mv "$h/rc.tmp" "$h/rc" ) &!
+  print $! >"$h/pid"
+  print -r -- "$h"
+  exit 0
+fi
 
 # Agents pace better against a limit they can see, and a blocker is cheaper reported than found by the idle nudge.
 mins=$(( ${HC_AGENT_TIMEOUT:-3600} / 60 ))

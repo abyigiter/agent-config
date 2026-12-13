@@ -9,7 +9,8 @@
 #   agent-state root                       state dir of this repo (created)
 #   agent-state memory                     path of memory.md (created with a header)
 #   agent-state learn "<line>"             append "- <date>: <line>" to memory.md; skips duplicates; max 240 chars
-#   agent-state run <workflow> "<task>"    create a run dir (state.md, start-status.txt) and print it
+#   agent-state run <workflow> "<task>"    create a run dir (state.md, start-status.txt) and print it;
+#                                          with AGENT_STATE_RUN set (agent-run) print that run dir instead
 #   agent-state find <workflow> "<task>"   print the newest unfinished run of this task from the last 7 days, if any
 #   agent-state set <dir> key=value ...    update state.md
 #   agent-state get <dir> <key>            print a state.md value
@@ -107,6 +108,10 @@ set_state() {
 new_run() {
   local wf="${1:-}" task="${2:-}" r d ts n=1
   valid_workflow "$wf"
+  if [[ -n "${AGENT_STATE_RUN:-}" ]]; then
+    [[ -f "$AGENT_STATE_RUN/state.md" ]] || die "AGENT_STATE_RUN is not a run dir: $AGENT_STATE_RUN"
+    print -r -- "$AGENT_STATE_RUN"; return
+  fi
   r="$(root)"; ts="$(date +%Y%m%d-%H%M%S)"
   d="$r/runs/$wf-$(slugify "$task")-$ts"
   while ! mkdir "$d" 2>/dev/null; do n=$((n+1)); d="$r/runs/$wf-$(slugify "$task")-$ts-$n"; done

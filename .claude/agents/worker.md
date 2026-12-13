@@ -21,3 +21,5 @@ Commands run and their result.
 
 ## Notes (if any)
 Anything the main agent should know.
+
+Then the fenced json result block from your task (Role result in `~/.claude/workflow-panes.md`).

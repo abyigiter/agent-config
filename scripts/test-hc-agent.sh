@@ -35,14 +35,18 @@ case "$1" in
       done
       echo "{\"spaces\":[{\"tabs\":[{\"id\":\"tab1\",\"terminals\":[${ts%,}]}]}]}" ;;
   do) [[ "$2" == pane.split ]] || exit 0
-      mkdir "$FAKE/t/t2"; echo live >"$FAKE/t/t2/state"; echo working >"$FAKE/t/t2/status"; echo p2 >"$FAKE/t/t2/pane"; : >"$FAKE/t/t2/labels"
+      # Next free terminal id (hc-agent serializes splits); role and out file come from the pane's argv.
+      n=$(( $(ls "$FAKE/t" | wc -l) + 1 )); id="t$n"
+      read -r role out < <(python3 -c 'import sys, json; a = json.loads(sys.argv[1])["argv"]; print(a[5], a[6])' "$3")
+      mode="$FAKE_MODE"; [[ -f "$FAKE/mode.$role" ]] && mode="$(<"$FAKE/mode.$role")"
+      mkdir "$FAKE/t/$id"; echo live >"$FAKE/t/$id/state"; echo working >"$FAKE/t/$id/status"; echo "p$n" >"$FAKE/t/$id/pane"; : >"$FAKE/t/$id/labels"
       ( sleep 0.5
-        case "$FAKE_MODE" in
-          report) printf 'report text\nBlocked: none\n' >"$FAKE_OUT"; echo done >"$FAKE/t/t2/status" ;;
-          block) echo blocked >"$FAKE/t/t2/status" ;;
-          die) echo finished >"$FAKE/t/t2/state" ;;
+        case "$mode" in
+          report) printf 'report text %s\nBlocked: none\n' "$role" >"$out"; echo done >"$FAKE/t/$id/status" ;;
+          block) echo blocked >"$FAKE/t/$id/status" ;;
+          die) echo finished >"$FAKE/t/$id/state" ;;
         esac ) </dev/null >/dev/null 2>&1 &
-      echo '{"pane":"p2","terminal":"t2"}' ;;
+      echo "{\"pane\":\"p$n\",\"terminal\":\"$id\"}" ;;
 esac
 EOF
 cat >"$F/bin/hc-grid" <<'EOF'
@@ -52,7 +56,7 @@ EOF
 chmod +x "$F"/bin/*
 
 reset() {
-  rm -rf "$F/t" "$F/out.md" "$F/events.pid" "$F"/hc-agent-*.lock; mkdir -p "$F/t/t1"; : >"$F/log"
+  rm -rf "$F/t" "$F/out.md" "$F/events.pid" "$F"/hc-agent-*.lock "$F"/mode.*; mkdir -p "$F/t/t1"; : >"$F/log"
   echo live >"$F/t/t1/state"; echo p1 >"$F/t/t1/pane"; echo '"herdr.tab":"tab1"' >"$F/t/t1/labels"
   echo task >"$F/prompt.md"
 }
@@ -65,6 +69,12 @@ run() {
     zsh "$here/bin/hc-agent" "$2" prompt.md out.md -- true) >"$F/stdout" 2>"$F/stderr" || rc=$?
   sleep 0.2
   for p in $(cat "$F/events.pid" 2>/dev/null); do ! kill -0 "$p" 2>/dev/null || orphans=1; done
+}
+# hca <args...>: hc-agent with the fake env and any arguments (--no-wait, wait); sets rc, output in $F/stdout.
+hca() {
+  rc=0
+  (cd "$F" && PATH="$F/bin:$PATH" FAKE="$F" FAKE_MODE=report FAKE_EVENTS='' TMPDIR="$F" HC_TERMINAL_ID=t1 HC_AGENT_POLL=30 \
+    zsh "$here/bin/hc-agent" "$@") >"$F/stdout" 2>"$F/stderr" || rc=$?
 }
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=1; fi; }
@@ -101,5 +111,19 @@ check "HC_AGENT_CLOSE_DONE overrides the list" '[[ $rc == 0 && $(count "^kill t2
 reset; mkdir "$F/hc-agent-t1.lock"; touch -t 200001010000 "$F/hc-agent-t1.lock"
 start=$SECONDS; run report worker
 check "stale placement lock is removed, not waited out" '[[ $rc == 0 ]] && (( SECONDS - start < 20 ))'
+
+reset; start=$SECONDS
+hca --no-wait scout-a prompt.md a.md -- true; h1="$(<"$F/stdout")"
+hca --no-wait scout-b prompt.md b.md -- true; h2="$(<"$F/stdout")"
+check "--no-wait returns a handle at once" '[[ -f "$h1/pid" && -f "$h2/pid" ]] && (( SECONDS - start < 3 ))'
+hca wait "$h1" "$h2"
+check "wait on two parallel roles: both reports, exit 0" '[[ $rc == 0 ]] && grep -q "report text scout-a" "$F/stdout" && grep -q "report text scout-b" "$F/stdout"'
+reset; echo block >"$F/mode.scout-b"
+hca --no-wait scout-a prompt.md a.md -- true; h1="$(<"$F/stdout")"
+hca --no-wait scout-b prompt.md b.md -- true; h2="$(<"$F/stdout")"
+hca wait "$h1" "$h2"
+check "wait: exit 4 when one role is blocked, the other report still printed" '[[ $rc == 4 ]] && grep -q "report text scout-a" "$F/stdout" && grep -q "scout-b exit 4" "$F/stdout"'
+rc=0; (cd "$F" && PATH="$F/bin:$PATH" zsh "$here/bin/hc-agent" --no-wait worker prompt.md out.md -- true) >/dev/null 2>&1 || rc=$?
+check "--no-wait outside Herdr exits 3 at once, no handle" '[[ $rc == 3 ]]'
 
 exit "$fails"
