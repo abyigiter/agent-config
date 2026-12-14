@@ -8,7 +8,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 - `hc-agent` exits 3 when not in Herdr, or when called from inside an agent pane (`HC_AGENT_ROLE` set; no nested panes). Then use the fallback below.
 - Exit 4 means the agent is blocked on a question or permission prompt (or errored). Its pane stays open and nothing was sent to it. Tell me what it asks; never answer for it or start the role again until I have.
 - Any other non-zero exit is a tooling failure (pane died, `hc-agent`/`hc-grid` error, exit 141): retry the same call once with `--fresh` and keep going. Only a second failure of the same call stops the run: report it with the printed screen. Never fall back silently: every retry goes in the Closing report.
-- Keep going on your own. Do not stop to ask me about anything a reasonable engineer would just decide: a tooling hiccup, which pane to reuse, a recovery path, a small fix to `~/agent-config` tooling (make it, and name it in the Closing report). If you would offer me options, pick the recommended one, say so in one line, and continue. Stop and ask only for: production or shared environments, destructive or irreversible actions (force-push, deleting data or branches), secrets, a real scope change, or the same blocker twice.
+- Keep going on your own. Do not stop to ask me about anything a reasonable engineer would just decide: a tooling hiccup, which pane to reuse, a recovery path, a small fix to `~/agent-config` tooling (make it, and name it in the Closing report). If you would offer me options, pick the recommended one and continue; note it in `<dir>/decisions.md` (what, why, the other options and why not) and list it under Decisions in the Closing report. Stop and ask only for: production or shared environments, destructive or irreversible actions (force-push, deleting data or branches), secrets, a real scope change, or the same blocker twice.
 
 ## Run state
 
@@ -102,6 +102,7 @@ End `/implement`, `/debug`, `/test-gap` and `/fix-pr-reviews` with this block, f
 - Acceptance criteria: each `met` / `not met` / `met but not tested`.
 - Checks: each command with its exit code (`<dir>/checks.txt` when the main session ran them, else the worker's list marked "worker-reported"), or "none ran".
 - Unverified: what nobody ran or confirmed.
+- Decisions: every choice made without asking me (from `<dir>/decisions.md`): what was chosen, why, and the other options with why not. Retries after tooling failures go here too. `none` if there were none.
 - Next: the one thing I should do, and the run dir.
 
 ## Failure handling
