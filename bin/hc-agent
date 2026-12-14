@@ -9,6 +9,8 @@
 # --no-wait runs this same script in the background, so placement, events and exit codes are unchanged; a parallel
 #   fan-out (scouts, council) is several --no-wait calls and one wait.
 # --fresh: close this tab's pane for <role> first and start a new one.
+# Each role is a child of the caller's terminal (hc run --parent), so Herdr lists it under the main session in the
+#   agents list; Settings > Look > Helpers: Folded hides it there. It still has its own pane in this tab.
 # Layout (bin/hc-grid): a row-major grid, caller top-left: 2x2 up to 4 panes, 3 columns
 #   at 5-9, 4 at 10-16, sizes evened out. Regrids only while the tab is on screen.
 #   --of/--place override.
@@ -185,18 +187,19 @@ for s in json.load(sys.stdin)["spaces"]:
 ')"
   [[ -n "$pane" ]] || { print -u2 "hc-agent: Herdr app not showing $of"; exit 3; }
 
-  # pane.split has no folder argument: cd inside the pane, then exec the agent.
+  # hc run starts it as a helper of the main session (--parent), without a pane; hc-grid place gives it one at the slot.
+  # --no-notify: this script reads the report itself, so Herdr must not type notes into the main session.
+  # --outlive-parent: like the old pane.split panes, it stays when the main session ends, for steering and post-mortems.
   # HC_AGENT_ROLE marks the pane so workflows run inside it don't open more panes.
   # HC_AGENT_OUT is for agents that cannot write files themselves (role-agent's codex saves its final message there).
   # --name (pi and claude) sets the terminal title, which the Herdr sidebar shows.
-  argv="$(python3 -c 'import sys, json; print(json.dumps(sys.argv[1:]))' \
-    zsh -c 'cd "$1" && export HC_AGENT_ROLE="$2" HC_AGENT_OUT="$3" && shift 3 && exec "$@"' _ "$PWD" "$role" "$out" "$@" --name "$role" -- "$prompt")"
-  read -r new_pane t <<<"$(herdr-app do pane.split "{\"direction\":\"$place\",\"pane\":\"$pane\",\"argv\":$argv}" \
-    | python3 -c 'import sys, json; r = json.load(sys.stdin); print(r["pane"], r["terminal"])')"
-  hc label "$t" "hc-agent.role=$role" >/dev/null
+  t="$(hc run --bg --parent "$HC_TERMINAL_ID" --no-notify --outlive-parent --label "hc-agent.role=$role" -- \
+    zsh -c 'export HC_AGENT_ROLE="$1" HC_AGENT_OUT="$2" && shift 2 && exec "$@"' _ "$role" "$out" "$@" --name "$role" -- "$prompt" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["address"])')"
+  new_pane="$(hc-grid place "$t" "$pane" "$place")" || { hc kill "$t" >/dev/null 2>&1; print -u2 "hc-agent: could not give $t a pane"; exit 1; }
   herdr-app do pane.rename "{\"pane\":\"$new_pane\",\"name\":\"$role\"}" >/dev/null 2>&1 || true
   # Regrid (3 columns at 5 panes, 4 at 10) and even out sizes; only when this tab is on screen.
-  (( ${grid:-0} )) && { hc-grid fit || print -u2 "hc-agent: regrid failed, layout left as split"; }
+  (( ${grid:-0} )) && { hc-grid fit || print -u2 "hc-agent: regrid failed, layout left as placed"; }
   free_lock
   print -u2 "hc-agent: $role started as $t, $place of $of"
 fi

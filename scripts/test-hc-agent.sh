@@ -17,6 +17,20 @@ case "$cmd" in
   kill) echo finished >"$d/state"; echo "kill $1" >>"$FAKE/log" ;;
   read) echo "FAKE SCREEN $1" ;;
   send) echo "send $1" >>"$FAKE/log" ;;
+  run) # hc run --bg --parent P --no-notify --outlive-parent --label K=V -- zsh -c SCRIPT _ ROLE OUT ...: a hidden child, no pane yet
+       echo "run $*" >>"$FAKE/log"
+       argv=("$@"); for i in "${!argv[@]}"; do [[ "${argv[$i]}" == -- ]] && break; done
+       role="${argv[$((i + 5))]}"; out="${argv[$((i + 6))]}"
+       n=$(( $(ls "$FAKE/t" | wc -l) + 1 )); id="t$n"
+       mode="$FAKE_MODE"; [[ -f "$FAKE/mode.$role" ]] && mode="$(<"$FAKE/mode.$role")"
+       mkdir "$FAKE/t/$id"; echo live >"$FAKE/t/$id/state"; echo working >"$FAKE/t/$id/status"; echo "role=$role" >"$FAKE/t/$id/role"; : >"$FAKE/t/$id/labels"
+       ( sleep 0.5
+         case "$mode" in
+           report) printf 'report text %s\nBlocked: none\n' "$role" >"$out"; echo done >"$FAKE/t/$id/status" ;;
+           block) echo blocked >"$FAKE/t/$id/status" ;;
+           die) echo finished >"$FAKE/t/$id/state" ;;
+         esac ) </dev/null >/dev/null 2>&1 &
+       echo "{\"address\":\"$id\"}" ;;
   events) d="$FAKE/t/$2"; echo "$$" >>"$FAKE/events.pid"; echo '{"channel":null,"seq":1,"terminals":[]}'
           [[ "$FAKE_EVENTS" == none ]] && exec sleep 3600  # exec keeps the pid recorded above
           last=; while :; do  # one event per change of state or status, like the core
@@ -34,29 +48,23 @@ case "$1" in
         [[ "$(<"$d/state")" == live && -f "$d/pane" ]] && ts+="{\"terminal\":\"$(basename "$d")\",\"pane\":\"$(<"$d/pane")\"},"
       done
       echo "{\"spaces\":[{\"tabs\":[{\"id\":\"tab1\",\"terminals\":[${ts%,}]}]}]}" ;;
-  do) [[ "$2" == pane.split ]] || exit 0
-      # Next free terminal id (hc-agent serializes splits); role and out file come from the pane's argv.
-      n=$(( $(ls "$FAKE/t" | wc -l) + 1 )); id="t$n"
-      read -r role out < <(python3 -c 'import sys, json; a = json.loads(sys.argv[1])["argv"]; print(a[5], a[6])' "$3")
-      mode="$FAKE_MODE"; [[ -f "$FAKE/mode.$role" ]] && mode="$(<"$FAKE/mode.$role")"
-      mkdir "$FAKE/t/$id"; echo live >"$FAKE/t/$id/state"; echo working >"$FAKE/t/$id/status"; echo "p$n" >"$FAKE/t/$id/pane"; : >"$FAKE/t/$id/labels"
-      ( sleep 0.5
-        case "$mode" in
-          report) printf 'report text %s\nBlocked: none\n' "$role" >"$out"; echo done >"$FAKE/t/$id/status" ;;
-          block) echo blocked >"$FAKE/t/$id/status" ;;
-          die) echo finished >"$FAKE/t/$id/state" ;;
-        esac ) </dev/null >/dev/null 2>&1 &
-      echo "{\"pane\":\"p$n\",\"terminal\":\"$id\"}" ;;
+  do) exit 0 ;;
 esac
 EOF
 cat >"$F/bin/hc-grid" <<'EOF'
 #!/usr/bin/env bash
-[[ "$1" == slot ]] && echo "t1 right" || echo "grid $1" >>"$FAKE/log"
+case "$1" in
+  slot) echo "t1 right" ;;
+  place) echo "place $2 $3 $4" >>"$FAKE/log"
+         [[ ! -f "$FAKE/place-fails" ]] || exit 1
+         echo "p${2#t}" >"$FAKE/t/$2/pane"; echo "p${2#t}" ;;  # the terminal gets its pane
+  *) echo "grid $1" >>"$FAKE/log" ;;
+esac
 EOF
 chmod +x "$F"/bin/*
 
 reset() {
-  rm -rf "$F/t" "$F/out.md" "$F/events.pid" "$F"/hc-agent-*.lock "$F"/mode.*; mkdir -p "$F/t/t1"; : >"$F/log"
+  rm -rf "$F/t" "$F/out.md" "$F/events.pid" "$F"/hc-agent-*.lock "$F"/mode.* "$F/place-fails"; mkdir -p "$F/t/t1"; : >"$F/log"
   echo live >"$F/t/t1/state"; echo p1 >"$F/t/t1/pane"; echo '"herdr.tab":"tab1"' >"$F/t/t1/labels"
   echo task >"$F/prompt.md"
 }
@@ -123,7 +131,13 @@ hca --no-wait scout-a prompt.md a.md -- true; h1="$(<"$F/stdout")"
 hca --no-wait scout-b prompt.md b.md -- true; h2="$(<"$F/stdout")"
 hca wait "$h1" "$h2"
 check "wait: exit 4 when one role is blocked, the other report still printed" '[[ $rc == 4 ]] && grep -q "report text scout-a" "$F/stdout" && grep -q "scout-b exit 4" "$F/stdout"'
-rc=0; (cd "$F" && PATH="$F/bin:$PATH" zsh "$here/bin/hc-agent" --no-wait worker prompt.md out.md -- true) >/dev/null 2>&1 || rc=$?
+rc=0; (cd "$F" && PATH="$F/bin:$PATH" env -u HC_TERMINAL_ID -u HC_AGENT_ROLE zsh "$here/bin/hc-agent" --no-wait worker prompt.md out.md -- true) >/dev/null 2>&1 || rc=$?
 check "--no-wait outside Herdr exits 3 at once, no handle" '[[ $rc == 3 ]]'
+
+reset; run report scout
+check "role is a helper of the caller: --parent, --no-notify, --outlive-parent" '[[ $(count "^run .*--parent t1 --no-notify --outlive-parent --label hc-agent.role=scout --") == 1 ]]'
+check "role gets its pane from hc-grid place, beside the slot's terminal" '[[ $(count "^place t2 p1 right$") == 1 ]]'
+reset; touch "$F/place-fails"; run report worker
+check "placement failure: exit 1, the hidden helper is killed" '[[ $rc == 1 && $(count "^kill t2") == 1 ]]'
 
 exit "$fails"

@@ -2,7 +2,9 @@
 """Grid layout for hc-agent panes in the caller's Herdr tab ($HC_TERMINAL_ID).
 
   hc-grid slot   print "<terminal> <right|down>": where to split the next agent pane
-  hc-grid fit    after the split: regrid to ceil(sqrt(n)) columns and even out sizes
+  hc-grid place <terminal> <pane> <right|down>
+                 give a hidden helper terminal (hc run) a pane beside <pane>; print the pane id
+  hc-grid fit    after the placement: regrid to ceil(sqrt(n)) columns and even out sizes
 
 Panes fill row-major, caller top-left, agents oldest first: 2 panes side by side,
 2x2 at 4, 3 columns at 5-9, 4 at 10-16. Splits only halve a pane, so a new column
@@ -58,6 +60,33 @@ def slot():
     _, _, order, cols = state()
     i = len(order)  # index of the new pane
     print(order[i - 1], "right") if i < cols else print(order[i - cols], "down")
+
+
+def place():
+    """terminal.keep puts the terminal beside the focused pane, so focus <pane> first. That only works while the
+    caller's tab is shown; otherwise label the terminal into the tab and Herdr adopts it right of the tab's last pane."""
+    t, of, way = sys.argv[2:5]
+    labels = term(ME)["labels"]
+    tab = labels["herdr.tab"]
+    if json.loads(run("herdr-app", "status")).get("tab") == tab:
+        # The app learns of a terminal hc run just started a moment later ("no running terminal"): retry.
+        for i in range(20):
+            do("pane.focus", pane=of)
+            r = subprocess.run(["herdr-app", "do", "terminal.keep", json.dumps({"terminal": t, "place": way})],
+                               capture_output=True, text=True)
+            if r.returncode == 0:
+                break
+            if "no running terminal" not in r.stdout + r.stderr or i == 19:
+                sys.exit(f"hc-grid: terminal.keep {t}: {(r.stdout + r.stderr).strip()}")
+            time.sleep(0.25)
+    else:
+        run("hc", "label", t, f"herdr.space={labels['herdr.space']}", f"herdr.tab={tab}")
+    for _ in range(40):  # both finish in the background
+        if t in tab_panes(tab):
+            print(tab_panes(tab)[t])
+            return
+        time.sleep(0.25)
+    sys.exit(f"hc-grid: {t} did not get a pane in {tab}")
 
 
 def size(t):
@@ -128,4 +157,4 @@ def fit():
 
 
 PANES = {}
-{"slot": slot, "fit": fit}[sys.argv[1]]()
+{"slot": slot, "place": place, "fit": fit}[sys.argv[1]]()
