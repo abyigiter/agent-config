@@ -99,6 +99,7 @@ run() {  # run <backend>: exec in pane mode (codex returns, to allow fallback), 
   case "$b" in
     codex) run_codex ;;
     agy)
+      command -v agent-trust >/dev/null && agent-trust  # agy asks to trust every new folder
       local a=(agy --model "gemini-4-neon-$level" --settings "$agy_settings")
       [[ "$mode" == p ]] && { "${a[@]}" -p "$prompt" </dev/null; return; }
       exec "${a[@]}" -i "$prompt" ;;
