@@ -162,7 +162,8 @@ When you are done, write your complete final report to $out (overwrite it). The 
 rm -f "$out"
 
 (( fresh )) && close_role "$role"
-t="$(role_panes | awk -v r="$role" '$2 == r { print $1; exit }')"
+# No early `exit` in awk: under pipefail, role_panes would die of SIGPIPE (exit 141) when more panes follow.
+t="$(role_panes | awk -v r="$role" '$2 == r && !f { print $1; f=1 }')"
 
 if [[ -n "$t" ]]; then
   # Reuse: let it finish whatever it is doing, then hand it the next task.
