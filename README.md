@@ -127,6 +127,7 @@ No `local/` folder? Clone stays generic. That is the point.
 ~/.local/bin/agent-trust
 ~/.pi/agent/extensions/*.ts
 ~/.agents/repos/               (created empty; per-repo state and memory)
+~/.agents/roles/*.md           (generated: role prompts without frontmatter)
 ~/.claude/agents/*.md
 ~/.claude/commands/*.md
 ~/.claude/workflow-panes.md
