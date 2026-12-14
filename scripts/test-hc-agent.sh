@@ -131,7 +131,7 @@ hca --no-wait scout-a prompt.md a.md -- true; h1="$(<"$F/stdout")"
 hca --no-wait scout-b prompt.md b.md -- true; h2="$(<"$F/stdout")"
 hca wait "$h1" "$h2"
 check "wait: exit 4 when one role is blocked, the other report still printed" '[[ $rc == 4 ]] && grep -q "report text scout-a" "$F/stdout" && grep -q "scout-b exit 4" "$F/stdout"'
-rc=0; (cd "$F" && PATH="$F/bin:$PATH" zsh "$here/bin/hc-agent" --no-wait worker prompt.md out.md -- true) >/dev/null 2>&1 || rc=$?
+rc=0; (cd "$F" && PATH="$F/bin:$PATH" env -u HC_TERMINAL_ID -u HC_AGENT_ROLE zsh "$here/bin/hc-agent" --no-wait worker prompt.md out.md -- true) >/dev/null 2>&1 || rc=$?
 check "--no-wait outside Herdr exits 3 at once, no handle" '[[ $rc == 3 ]]'
 
 reset; run report scout

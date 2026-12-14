@@ -69,8 +69,16 @@ def place():
     labels = term(ME)["labels"]
     tab = labels["herdr.tab"]
     if json.loads(run("herdr-app", "status")).get("tab") == tab:
-        do("pane.focus", pane=of)
-        do("terminal.keep", terminal=t, place=way)
+        # The app learns of a terminal hc run just started a moment later ("no running terminal"): retry.
+        for i in range(20):
+            do("pane.focus", pane=of)
+            r = subprocess.run(["herdr-app", "do", "terminal.keep", json.dumps({"terminal": t, "place": way})],
+                               capture_output=True, text=True)
+            if r.returncode == 0:
+                break
+            if "no running terminal" not in r.stdout + r.stderr or i == 19:
+                sys.exit(f"hc-grid: terminal.keep {t}: {(r.stdout + r.stderr).strip()}")
+            time.sleep(0.25)
     else:
         run("hc", "label", t, f"herdr.space={labels['herdr.space']}", f"herdr.tab={tab}")
     for _ in range(40):  # both finish in the background
