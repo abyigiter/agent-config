@@ -100,9 +100,17 @@ run() {  # run <backend>: exec in pane mode (codex returns, to allow fallback), 
     codex) run_codex ;;
     agy)
       command -v agent-trust >/dev/null && agent-trust  # agy asks to trust every new folder
-      local a=(agy --model "gemini-4-neon-$level" --settings "$agy_settings")
-      [[ "$mode" == p ]] && { "${a[@]}" -p "$prompt" </dev/null; return; }
-      exec "${a[@]}" -i "$prompt" ;;
+      local a=(agy --model "gemini-4-neon-$level" --settings "$agy_settings") ap="$prompt"
+      # In a worktree, .git points outside the workspace and agy's terminal sandbox: sandboxed git fails
+      # ("not a git repository"), and agy may then ask to read .git. Per-run settings cannot turn the sandbox off.
+      local gd cd
+      gd="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)"
+      cd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+      [[ -n "$gd" && "$gd" != "$cd" ]] && ap+="
+
+This folder is a git worktree: its .git points to $gd, outside your terminal sandbox, so sandboxed git fails with \"not a git repository\". Run every git command with the sandbox bypassed from the first try. Never read .git files directly."
+      [[ "$mode" == p ]] && { "${a[@]}" -p "$ap" </dev/null; return; }
+      exec "${a[@]}" -i "$ap" ;;
     cursor)
       local c=(cursor-agent --model "gemini-4-neon-$level" --force --trust)
       [[ "$mode" == p ]] && { "${c[@]}" -p "$prompt" </dev/null; return; }
