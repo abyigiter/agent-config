@@ -1,5 +1,6 @@
 {
   "theme": "macchiato",
+  "defaultProjectTrust": "always",
   "defaultProvider": "openrouter",
   "defaultModel": "z-ai/glm-5.4",
   "defaultThinkingLevel": "high",

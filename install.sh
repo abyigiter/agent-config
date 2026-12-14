@@ -30,6 +30,7 @@ ln -sfn "$repo_dir/bin/agent-state" "$HOME/.local/bin/agent-state"
 ln -sfn "$repo_dir/bin/agent-run" "$HOME/.local/bin/agent-run"
 ln -sfn "$repo_dir/bin/role-result" "$HOME/.local/bin/role-result"
 ln -sfn "$repo_dir/bin/agy-title" "$HOME/.local/bin/agy-title"
+ln -sfn "$repo_dir/bin/agent-trust" "$HOME/.local/bin/agent-trust"
 # Per-repo workflow state and memory live here, never inside a repo.
 mkdir -p "$HOME/.agents/repos"
 if git -C "$HOME/.agents/repos" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -124,9 +125,26 @@ if [[ -d "$HOME/.gemini" ]]; then
     fi
     ln -sfn "$src" "$dest"
   done
-  # Interactive agy through agy-title, so Herdr's sidebar shows the conversation title.
-  grep -qs 'agy-title' "$HOME/.zshrc" || print '\nagy() { agy-title "$@" }  # agent-config: Antigravity terminal title' >> "$HOME/.zshrc"
 fi
+
+# ── Trust ────────────────────────────────────────────────────────────
+# Agents should not ask "do you trust this folder?". Claude and Pi: once for all of $HOME.
+# Antigravity and Cursor trust exact folders only: shell/agents.zsh (sourced from ~/.zshrc)
+# runs agent-trust before agy, cursor-agent and agent.
+if [[ -f "$HOME/.claude.json" ]]; then
+  python3 - "$HOME" <<'PY' || print -u2 "install.sh: could not set Claude trust for $HOME"
+import json, os, sys, tempfile
+home = sys.argv[1]; p = os.path.join(home, ".claude.json"); d = json.load(open(p))
+proj = d.setdefault("projects", {}).setdefault(home, {})
+if not proj.get("hasTrustDialogAccepted"):
+    proj["hasTrustDialogAccepted"] = True
+    fd, tmp = tempfile.mkstemp(dir=home)
+    with os.fdopen(fd, "w") as f: json.dump(d, f, indent=2)
+    os.chmod(tmp, 0o600); os.replace(tmp, p)
+PY
+fi
+grep -qs 'agent-config/shell/agents.zsh' "$HOME/.zshrc" \
+  || print "\nsource ${(q)repo_dir}/shell/agents.zsh  # agent-config/shell/agents.zsh: agent trust, agy title" >> "$HOME/.zshrc"
 
 # Drop links into this repo whose target was removed (renamed or deleted workflows, agents, extensions, skills).
 for l in "$HOME"/.pi/agent/{agents,prompts,extensions}/*(N@) "$HOME"/.claude/{agents,commands}/*(N@) "$HOME"/{.agents,.claude,.codex}/skills/*(N@) "$HOME"/.gemini/config/{rules,skills}/*(N@); do
