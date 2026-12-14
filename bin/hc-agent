@@ -18,7 +18,8 @@
 #   (HC_AGENT_ROLE set: no nested panes); callers fall back to subagents.
 # Exit 4: the agent is blocked (a question or permission prompt) or errored. Its screen is printed,
 #   the pane stays open: answer it there, then call again. It is never sent a task or reminder.
-# HC_AGENT_TIMEOUT: seconds before giving up (default 3600); the prompt tells the agent this budget.
+# HC_AGENT_TIMEOUT: seconds to wait before handing back to the caller (default 3600; exit 124, the agent keeps
+# running). Agents are never told about it: a deadline makes them rush and cut corners.
 # HC_AGENT_CLOSE_DONE: roles whose pane closes after their report (default "scout planner", and
 #   scout-* / planner-* for councils). Workers, reviewer and the rest stay open for fix rounds and steering.
 # HC_AGENT_POLL: longest wait between checks of the report file (default 30). The wait itself ends on
@@ -152,11 +153,8 @@ if (( nowait )); then
   exit 0
 fi
 
-# Agents pace better against a limit they can see, and a blocker is cheaper reported than found by the idle nudge.
-mins=$(( ${HC_AGENT_TIMEOUT:-3600} / 60 ))
+# A blocker is cheaper reported than found by the idle nudge.
 prompt="$(<"$prompt_file")
-
-Time: you have $mins minutes from now ($(date +%H:%M)); after that the operator stops waiting. Plan the work to fit, and if time runs short, write the report with what you have.
 
 When you are done, write your complete final report to $out (overwrite it). The operator reads only that file, not this chat. End the report with one line: \`Blocked: none\`, or \`Blocked: <what stopped or limited you>\` (a missing file, a credential or tool that failed, an unclear task)."
 rm -f "$out"
@@ -233,7 +231,7 @@ until [[ -s "$out" ]]; do
       nudged=1 since=$now idle_at=""
     fi
   else idle_at=""; fi
-  (( SECONDS < deadline )) || { print -u2 "hc-agent: timeout, $t left running"; exit 124; }
+  (( SECONDS < deadline )) || { print -u2 "hc-agent: $role still working after ${HC_AGENT_TIMEOUT:-3600}s, left running in $t"; exit 124; }
   # Next look: on the next event, or after at most HC_AGENT_POLL (the report file emits none), or 3s while a blocker or idle is being confirmed.
   w=${HC_AGENT_POLL:-30}
   [[ -z "$stuck_at$idle_at" ]] || (( w <= 3 )) || w=3
