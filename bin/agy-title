@@ -1,0 +1,36 @@
+#!/usr/bin/env zsh
+# agy-title [agy args]: run Antigravity and keep the terminal title on its conversation
+# title, so Herdr's sidebar shows the task instead of "Antigravity" (agy sets no title).
+# Use it as agy in ~/.zshrc: agy() { agy-title "$@" }. Non-interactive runs (-p, piped) just exec agy.
+emulate -L zsh
+setopt no_unset
+
+if [[ "${1:-}" == --watch ]]; then
+  pid=$2
+  db="$HOME/.gemini/antigravity-cli/conversation_summaries.db"
+  tty=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+  [[ "$tty" == ttys* && -w "/dev/$tty" ]] || exit 0
+  last=""
+  while kill -0 "$pid" 2>/dev/null; do
+    # agy keeps its current conversation's brain/<uuid> folder open.
+    id=$(lsof -Fn -p "$pid" 2>/dev/null | sed -nE 's|^n.*/antigravity-cli/brain/([0-9a-f-]{36})$|\1|p' | tail -1)
+    if [[ -n "$id" ]]; then
+      title=$(sqlite3 "$db" "select title from conversation_summaries where conversation_id='$id'" 2>/dev/null)
+      title=${title//[$'\e\a\n\r']/}
+      if [[ -n "$title" && "$title" != "$last" ]]; then
+        printf '\e]2;%s\a' "$title" > "/dev/$tty" && last=$title
+      fi
+    fi
+    sleep 10
+  done
+  exit 0
+fi
+
+interactive=1
+[[ -t 0 && -t 1 ]] || interactive=0
+for a in "$@"; do [[ "$a" == (-p|--print|--prompt|-p=*|--print=*|--prompt=*) ]] && interactive=0; done
+if (( interactive )) && command -v sqlite3 >/dev/null && command -v lsof >/dev/null; then
+  # exec keeps this pid, so the watcher follows agy itself.
+  "$0" --watch $$ </dev/null >/dev/null 2>&1 &!
+fi
+exec agy "$@"
