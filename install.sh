@@ -29,6 +29,7 @@ ln -sfn "$repo_dir/bin/role-agent" "$HOME/.local/bin/role-agent"
 ln -sfn "$repo_dir/bin/agent-state" "$HOME/.local/bin/agent-state"
 ln -sfn "$repo_dir/bin/agent-run" "$HOME/.local/bin/agent-run"
 ln -sfn "$repo_dir/bin/role-result" "$HOME/.local/bin/role-result"
+ln -sfn "$repo_dir/bin/agy-title" "$HOME/.local/bin/agy-title"
 # Per-repo workflow state and memory live here, never inside a repo.
 mkdir -p "$HOME/.agents/repos"
 if git -C "$HOME/.agents/repos" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -108,6 +109,8 @@ ln -sfn "$repo_dir/pi/keybindings.json" "$HOME/.pi/agent/keybindings.json"
 ln -sfn "$repo_dir/pi/models.json" "$HOME/.pi/agent/models.json"
 mkdir -p "$HOME/.pi/agent/prompts"
 ln -sfn "$repo_dir/pi/prompts/"*.md "$HOME/.pi/agent/prompts/"
+mkdir -p "$HOME/.pi/agent/extensions"
+ln -sfn "$repo_dir/pi/extensions/"*.ts "$HOME/.pi/agent/extensions/"
 
 # ── Antigravity ──────────────────────────────────────────────────────
 # Only when Antigravity is installed. Never replaces a real file or folder of yours.
@@ -121,6 +124,8 @@ if [[ -d "$HOME/.gemini" ]]; then
     fi
     ln -sfn "$src" "$dest"
   done
+  # Interactive agy through agy-title, so Herdr's sidebar shows the conversation title.
+  grep -qs 'agy-title' "$HOME/.zshrc" || print '\nagy() { agy-title "$@" }  # agent-config: Antigravity terminal title' >> "$HOME/.zshrc"
 fi
 
 # Drop links into this repo whose target was removed (renamed or deleted workflows, agents, extensions, skills).
