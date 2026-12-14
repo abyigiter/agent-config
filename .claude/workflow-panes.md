@@ -7,7 +7,8 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 - If `HC_TERMINAL_ID` is set, run every role as a live pane in this tab with `hc-agent`, so I can watch and steer it.
 - `hc-agent` exits 3 when not in Herdr, or when called from inside an agent pane (`HC_AGENT_ROLE` set; no nested panes). Then use the fallback below.
 - Exit 4 means the agent is blocked on a question or permission prompt (or errored). Its pane stays open and nothing was sent to it. Tell me what it asks; never answer for it or start the role again until I have.
-- Any other non-zero exit is a failure: report it with the printed screen. Never silently fall back.
+- Any other non-zero exit is a tooling failure (pane died, `hc-agent`/`hc-grid` error, exit 141): retry the same call once with `--fresh` and keep going. Only a second failure of the same call stops the run: report it with the printed screen. Never fall back silently: every retry goes in the Closing report.
+- Keep going on your own. Do not stop to ask me about anything a reasonable engineer would just decide: a tooling hiccup, which pane to reuse, a recovery path, a small fix to `~/agent-config` tooling (make it, and name it in the Closing report). If you would offer me options, pick the recommended one, say so in one line, and continue. Stop and ask only for: production or shared environments, destructive or irreversible actions (force-push, deleting data or branches), secrets, a real scope change, or the same blocker twice.
 
 ## Run state
 

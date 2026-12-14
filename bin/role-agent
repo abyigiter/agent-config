@@ -55,12 +55,12 @@ codex_model="${ROLE_AGENT_CODEX_MODEL:-gpt-6.3-astra}"
 agy_ok() {
   command -v agy >/dev/null || return 1
   local u; u="$(agy usage 2>/dev/null)" || return 1
-  print -r -- "$u" | grep '^Gemini' | grep -q . || return 1
-  ! print -r -- "$u" | grep '^Gemini' | grep -qE $'\t0%\t'
+  print -r -- "$u" | grep '^Gemini' >/dev/null || return 1
+  ! print -r -- "$u" | grep '^Gemini' | grep -E $'\t0%\t' >/dev/null
 }
 cursor_ok() {
   command -v cursor-agent >/dev/null || return 1
-  cursor-agent -p "Reply OK only." --model gemini-4-neon-low --trust </dev/null 2>/dev/null | grep -q OK
+  cursor-agent -p "Reply OK only." --model gemini-4-neon-low --trust </dev/null 2>/dev/null | grep OK >/dev/null
 }
 # No quota probe for codex (a probe costs a request): the real run failing moves on to the next backend.
 codex_ok() { command -v codex >/dev/null && [[ "$mode" == p || -n "${HC_AGENT_OUT:-}" ]]; }
@@ -137,7 +137,7 @@ for b in "${chain[@]}"; do
     run "$b" && exit 0
   else
     # agy exits 0 with this line when a tool was denied: that is a failure, not a report.
-    out="$(run "$b")" && [[ -n "$out" ]] && ! print -r -- "$out" | grep -q '^jetski: no output produced' \
+    out="$(run "$b")" && [[ -n "$out" ]] && ! print -r -- "$out" | grep '^jetski: no output produced' >/dev/null \
       && { print -r -- "$out"; exit 0; }
   fi
   print -u2 "role-agent: $b failed, trying the next backend"
