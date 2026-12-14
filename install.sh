@@ -38,6 +38,10 @@ if git -C "$HOME/.agents/repos" rev-parse --is-inside-work-tree >/dev/null 2>&1;
 fi
 mkdir -p "$HOME/.claude/agents" "$HOME/.claude/commands"
 ln -sfn "$repo_dir/.claude/agents/"*.md "$HOME/.claude/agents/"
+# Role prompts without frontmatter, for --append-system-prompt <file> (pi) and
+# --append-system-prompt-file (claude): role commands need no $(...), which agents' allow rules cannot match.
+mkdir -p "$HOME/.agents/roles"
+for f in "$repo_dir/.claude/agents/"*.md; do sed '1,/^---$/d' "$f" > "$HOME/.agents/roles/${f:t}"; done
 ln -sfn "$repo_dir/.claude/commands/"*.md "$HOME/.claude/commands/"
 ln -sfn "$repo_dir/.claude/workflow-panes.md" "$HOME/.claude/workflow-panes.md"
 

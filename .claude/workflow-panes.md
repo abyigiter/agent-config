@@ -64,14 +64,14 @@ Antigravity uses the Pi column for every role: the same models, `role-agent` cha
 
 | Role | Claude Code | Pi |
 |---|---|---|
-| scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash --thinking high --tools read,grep,find,ls,bash --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/scout.md)"` | same |
-| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/planner.md)"` | `role-agent planner` (GPT-6.3 Astra high; then Gemini 4 Neon, then Kimi K3.1 Pro) |
+| scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash --thinking high --tools read,grep,find,ls,bash --append-system-prompt ~/.agents/roles/scout.md` | same |
+| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt-file ~/.agents/roles/planner.md` | `role-agent planner` (GPT-6.3 Astra high; then Gemini 4 Neon, then Kimi K3.1 Pro) |
 | worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` | same |
 | worker-glm (tier 2, Pi) | not used | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` |
-| worker-sonnet (tier 2) | `claude --model sonnet --permission-mode auto --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/worker.md)"` | not used |
-| worker-opus (tier 3) | `claude --model opus --permission-mode auto --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/worker.md)"` | not used |
+| worker-sonnet (tier 2) | `claude --model sonnet --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
+| worker-opus (tier 3) | `claude --model opus --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
 | worker-pro (tier 3, Pi) | not used | `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high` |
-| reviewer | `claude --model <sonnet\|opus> --effort medium --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt "$(sed '1,/^---$/d' ~/.claude/agents/reviewer.md)"` | `role-agent reviewer [--level low\|medium\|high\|xhigh]` (Gemini 4 Neon, default high; falls back to DeepSeek V4 Pro) |
+| reviewer | `claude --model <sonnet\|opus> --effort medium --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt-file ~/.agents/roles/reviewer.md` | `role-agent reviewer [--level low\|medium\|high\|xhigh]` (Gemini 4 Neon, default high; falls back to DeepSeek V4 Pro) |
 | cr | `claude --permission-mode auto` (runs `/cr` itself) | not used: Pi's `/cr` runs `reviewer` and posts the review itself |
 | verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
 
@@ -137,9 +137,9 @@ A council runs 3 members of one role (`planner` or `reviewer`) on different mode
 
 | Member | Claude Code | Pi |
 |---|---|---|
-| 1 | `opus`: the Claude command for the role above (planner: `--model fable`; reviewer: `--model opus --effort high`) | reviewer: `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"`. planner: `astra`: `env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 role-agent planner` |
-| 2 | `deepseek`: `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | reviewer: same. planner: `neon`: `env ROLE_AGENT_BACKEND="agy cursor pi" ROLE_AGENT_OR_MODEL=z-ai/glm-5.4 role-agent planner` |
-| 3 | `kimi`: `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt "$(sed '1,/^---$/d' <role prompt>)"` | same |
+| 1 | `opus`: the Claude command for the role above (planner: `--model fable`; reviewer: `--model opus --effort high`) | reviewer: `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt ~/.agents/roles/<role>.md`. planner: `astra`: `env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 role-agent planner` |
+| 2 | `deepseek`: `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt ~/.agents/roles/<role>.md` | reviewer: same. planner: `neon`: `env ROLE_AGENT_BACKEND="agy cursor pi" ROLE_AGENT_OR_MODEL=z-ai/glm-5.4 role-agent planner` |
+| 3 | `kimi`: `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt ~/.agents/roles/<role>.md` | same |
 
 Pi planner council: Astra, Neon, Kimi, three model families. When Codex or both Gemini CLIs are out of quota, that seat falls back to a model no other seat has (DeepSeek V4 Pro, GLM 5.4), so the council stays three different models. Pi reviewer council stays GLM, DeepSeek, Kimi; Astra is not a reviewer (it lost the review test).
 
