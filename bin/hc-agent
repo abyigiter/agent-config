@@ -203,6 +203,7 @@ for s in json.load(sys.stdin)["spaces"]:
   print -u2 "hc-agent: $role started as $t, $place of $of"
 fi
 print -u2 "hc-agent: steer it in its pane or with hc attach $t; close with hc-agent close $role"
+started=$SECONDS
 
 # Subscribe before the first status read, so no change falls between the two.
 coproc hc events --terminal "$t" --json
@@ -242,6 +243,22 @@ kill "$evpid" 2>/dev/null || true; evpid=
 
 # Let it finish the turn that wrote the file so the next send lands on an idle prompt.
 reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
+# A report without its result block (Role result in workflow-panes.md): ask the same pane once to add it.
+if [[ "$prompt" == *'fenced json block'* ]] && command -v role-result >/dev/null && ! why="$(role-result "$out" 2>&1 >/dev/null)"; then
+  m="$(stat -f %m "$out")"
+  hc send "$t" "Your report $out has no valid result block (${why#role-result: }). Append the fenced json block your task asked for to the end of $out now; keep the rest of the file." >/dev/null \
+    && print -u2 "hc-agent: $role report had no valid result block, asked it to add one"
+  for _ in {1..100}; do [[ "$(stat -f %m "$out")" != "$m" ]] && break; sleep 3; done
+  reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
+  role-result "$out" >/dev/null 2>&1 || print -u2 "hc-agent: $role result block still invalid"
+fi
+# Time per role, summed over rounds, in the run's state.md (when the prompt lives in a run dir).
+run_dir="${prompt_file:A:h}"
+if [[ -f "$run_dir/state.md" ]] && command -v agent-state >/dev/null; then
+  k="${role//-/_}_secs"
+  prev="$(agent-state get "$run_dir" "$k" 2>/dev/null || true)"
+  agent-state set "$run_dir" "$k=$(( ${prev:-0} + SECONDS - started ))" 2>/dev/null || true
+fi
 blocked="$(grep -E '^[[:space:]*_`-]*Blocked:' "$out" | tail -1 | sed -E 's/^[^B]*//; s/[`*_]//g' || true)"
 [[ -n "$blocked" && ! "$blocked" =~ '^Blocked: *(none|no|n/a)\.? *$' ]] && print -u2 "hc-agent: $role $blocked"
 close_done

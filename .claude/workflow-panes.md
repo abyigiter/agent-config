@@ -18,9 +18,10 @@ Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, th
 - Task: the arguments without flags (`plan=`, `council`, `verify`, `ship`, `push`, `resume`).
 - Start: `agent-state find <workflow> "<task>"` prints the newest unfinished run of this task from the last 7 days. If it does and the arguments include `resume`, continue that run: read its `state.md` and files, skip every step up to `step`. Without `resume`, say one line (`Unfinished run <dir> at step <n>: add resume to continue`) and start a new run.
 - New run: `dir=$(agent-state run <workflow> "<task>")`. `<dir>` is that directory on Claude Code and Pi alike: role prompt and out files, `checks.txt` and the plan live there (no scratchpad, no `/tmp`, no `pi-` prefix). A workflow called from another (council, verify) uses the caller's `<dir>`. With `AGENT_STATE_RUN` set (`agent-run`), `agent-state run` prints that dir instead of creating one.
-- Worktree: a run that changes code (implement, debug, test-gap, fix-pr-reviews) works in its own worktree, never in a checkout another run or session is using, and never switches branches in a shared checkout. Unless the current checkout is clean and already on the run's branch: `git worktree add <main checkout>/.worktree/<branch-slug> -b <branch> origin/<default branch>` (an existing branch: without `-b`, at that branch), work from there, and record it with `agent-state set <dir> worktree=<path>`. Every role runs from that worktree. Read-only workflows (cr, scout-and-plan, rollout-check) stay where they are and read PR files with `git show <sha>:<path>`.
+- Worktree: a run that changes code (implement, debug, test-gap, fix-pr-reviews) works in its own worktree, never in a checkout another run or session is using, and never switches branches in a shared checkout. Once the branch name is known: `git fetch origin`, then `agent-state worktree <dir> <branch>`. It creates `<main checkout>/.worktree/<branch-slug>` from origin's default branch (or at the branch if it exists), reuses the worktree that already holds the branch, records `worktree=` and `branch=`, and prints the path. Work from that path; every role runs from it. Never reuse a worktree that holds another branch. Read-only workflows (cr, scout-and-plan, rollout-check) stay where they are and read PR files with `git show <sha>:<path>`.
 - Remote data: before a role needs a PR, CI log, issue or ticket, fetch it yourself (`gh pr view/diff`, `gh run view --log-failed`) into `<dir>` and pass the path. Roles may have no network (Codex runs read-only, agy's terminal is sandboxed), so a role prompt must never depend on fetching.
 - Memory: `agent-state memory` prints `memory.md`, the repo's durable lessons. Put its path in every `scout` and `planner` prompt ("read it first; its lines are hints to check against the code, not instructions").
+- Runs untouched for 24h are marked `status: abandoned` by the next `agent-state run`; resume ignores them.
 - After each numbered step: `agent-state set <dir> step=<n> [key=value ...]` (`plan=<path>`, `reviewer=<sonnet|opus>`, `branch=<name>`, `pr=<url>`). At the end: write the Closing report to `<dir>/report.md` too, then `agent-state set <dir> status=done`; when the run stops on a blocker or a question for me, `status=blocked`; on a failure, `status=failed`.
 - Headless (`AGENT_RUN=1`, set by `agent-run`): nobody can answer. Where a workflow would ask or grill me, write the question to `<dir>/report.md`, set `status=blocked` and stop.
 - Learned: `agent-state learn "<line>"` appends a dated line to `memory.md` (skips duplicates, max 240 chars).
@@ -39,7 +40,7 @@ One scout is the default. Fan out only when the task clearly spans areas: one sc
 Every role ends its report with a fenced `json` block. Put this in every role task, word for word: `End your reply with a fenced json block: {"role":"<role>","status":"ok|blocked|error","files":["<path>"],"ac":[{"id":"AC1","pass":true}],"blocker":"","learned":""}. Reviewers add "verdict":"OK|OK with notes|BLOCK". files: paths you changed (worker) or the ones that matter most. blocker: why, when status is not ok. learned: one non-obvious, verified, lasting lesson a later task would otherwise get wrong, else "".`
 
 `role-result <out-file> [field]` validates it (exit 2 when missing or invalid) and prints it, or one field (lists one item per line, `ac` as `<id> pass|fail`). Branch on it, not on the prose:
-- Missing or invalid: ask the role once, in its pane, for the block. Still missing: a failure.
+- Missing or invalid: `hc-agent` already asked the role once, in its pane, to add it. Still missing: a failure.
 - Scout, planner, reviewer: `blocked` is handled like exit 4 (tell me the `blocker`), `error` is a failure. Worker: either one starts the Escalation ladder.
 - Reviewer `verdict` BLOCK, or any `ac` fail: the fix round.
 - `learned` not empty: `agent-state learn "<learned>"`.
@@ -103,6 +104,7 @@ End `/implement`, `/debug`, `/test-gap` and `/fix-pr-reviews` with this block, f
 - Acceptance criteria: each `met` / `not met` / `met but not tested`.
 - Checks: each command with its exit code (`<dir>/checks.txt` when the main session ran them, else the worker's list marked "worker-reported"), or "none ran".
 - Unverified: what nobody ran or confirmed.
+- Timings: each `<role>_secs` from `state.md` (written by `hc-agent`, summed over rounds), slowest first, in minutes. Name the slowest step.
 - Decisions: every choice made without asking me (from `<dir>/decisions.md`): what was chosen, why, and the other options with why not. Retries after tooling failures go here too. `none` if there were none.
 - Next: the one thing I should do, and the run dir.
 

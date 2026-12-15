@@ -10,8 +10,12 @@
 #   agent-state memory                     path of memory.md (created with a header)
 #   agent-state learn "<line>"             append "- <date>: <line>" to memory.md; skips duplicates; max 240 chars
 #   agent-state run <workflow> "<task>"    create a run dir (state.md, start-status.txt) and print it;
-#                                          with AGENT_STATE_RUN set (agent-run) print that run dir instead
+#                                          with AGENT_STATE_RUN set (agent-run) print that run dir instead;
+#                                          also marks this repo's runs untouched for 24h as status: abandoned
 #   agent-state find <workflow> "<task>"   print the newest unfinished run of this task from the last 7 days, if any
+#   agent-state worktree <dir> <branch>    give the run its own worktree: <main checkout>/.worktree/<branch-slug>,
+#                                          created from origin's default branch (or reused if it already holds
+#                                          <branch>); records worktree= and branch= and prints the path
 #   agent-state set <dir> key=value ...    update state.md
 #   agent-state get <dir> <key>            print a state.md value
 #   agent-state check <dir> -- <cmd...>    run cmd, append it, its output tail and exit code to <dir>/checks.txt, exit with its code
@@ -99,7 +103,7 @@ set_state() {
   local d="$1" kv k v; shift
   valid_dir "$d"
   for kv in "$@"; do
-    [[ "$kv" == [a-z_]##=* ]] || die "set needs key=value, key is lowercase letters and _: $kv"
+    [[ "$kv" == [a-z_]([a-z0-9_])#=* ]] || die "set needs key=value, key is lowercase letters, digits and _: $kv"
     k="${kv%%=*}"; v="${kv#*=}"; v="${v//$'\n'/ }"
     K="$k" V="$v" awk 'BEGIN{k=ENVIRON["K"];v=ENVIRON["V"]} index($0,k": ")==1{print k": "v;d=1;next} {print} END{if(!d)print k": "v}' "$d/state.md" > "$d/state.md.tmp" && mv "$d/state.md.tmp" "$d/state.md"
   done
@@ -113,6 +117,7 @@ new_run() {
     print -r -- "$AGENT_STATE_RUN"; return
   fi
   r="$(root)"; ts="$(date +%Y%m%d-%H%M%S)"
+  gc_runs "$r"
   d="$r/runs/$wf-$(slugify "$task")-$ts"
   while ! mkdir "$d" 2>/dev/null; do n=$((n+1)); d="$r/runs/$wf-$(slugify "$task")-$ts-$n"; done
   task="${task//$'\n'/ }"
@@ -139,6 +144,38 @@ find_run() {
   done
 }
 
+# Runs left at running with no change for a day were dropped; resume must not pick them up.
+gc_runs() {
+  local f
+  for f in "$1"/runs/*/state.md(N.mh+24); do
+    [[ "$(get "${f:h}" status)" == running ]] && set_state "${f:h}" status=abandoned
+  done
+  return 0
+}
+
+worktree() {
+  local d="${1:-}" br="${2:-}" common main p from
+  valid_dir "$d"
+  [[ "$br" == [A-Za-z0-9]([A-Za-z0-9._/-])# ]] || die "branch is letters, digits, . _ / -: $br"
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "not in a git repo"
+  [[ "${common:t}" == .git ]] || die "no main checkout (bare repo): $common"
+  main="${common:h}"
+  # A worktree that already has the branch is this run's (resume, fix rounds).
+  p="$(git worktree list --porcelain | B="refs/heads/$br" awk '/^worktree /{w=substr($0,10)} $0=="branch "ENVIRON["B"]{print w; exit}')"
+  if [[ -z "$p" ]]; then
+    p="$main/.worktree/$(slugify "$br")"
+    [[ ! -e "$p" ]] || die "$p exists on another branch: pick another branch name"
+    if git show-ref --verify --quiet "refs/heads/$br"; then
+      git worktree add --quiet "$p" "$br" >&2
+    else
+      from="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || print HEAD)"
+      git worktree add --quiet -b "$br" "$p" "$from" >&2
+    fi
+  fi
+  set_state "$d" "worktree=$p" "branch=$br"
+  print -r -- "$p"
+}
+
 check_cmd() {
   local d="${1:-}" out rc
   valid_dir "$d"; shift
@@ -161,6 +198,7 @@ case "$cmd" in
   learn) learn "$@" ;;
   run) new_run "$@" ;;
   find) find_run "$@" ;;
+  worktree) (( $# == 2 )) || usage; worktree "$@" ;;
   get) (( $# == 2 )) || usage; get "$@" ;;
   set) (( $# >= 2 )) || usage; set_state "$@" ;;
   check) check_cmd "$@" ;;
