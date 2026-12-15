@@ -77,7 +77,6 @@ Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framew
 | `writing-design-proposals` | An RFC a human can actually follow. |
 | `grilling` | Interview loop that stress-tests a plan. `/implement` classifies the task first and runs it only when the task is thin. From mattpocock/skills. |
 | `compact-chat` | Compact this chat for the next agent. You have to ask. |
-| `factory-lite` | [pkieltyka/factory](https://github.com/pkieltyka/factory) conventions, minus rodeo: `FACTORY.md` brief, `TODO.md` tracker, `learned:` notes loop, review rules. State lives in `~/.agents/repos/<key>/`, never in the repo; workflows work without it. |
 
 **Talk to humans**
 
@@ -174,7 +173,7 @@ Before the planner, the session classifies the task. Clear goal, scope, and done
 
 On BLOCK (bugs, design issues, or an unmet criterion) the worker fixes in the same pane and a fresh reviewer looks again; if it still blocks, the escalation ladder takes over: one fresh attempt per stronger tier (Claude Code: Sonnet, then Opus; Pi and Antigravity: GLM 5.4, then DeepSeek V4 Pro), recorded as `tier` in `state.md`. A blocked or errored worker and checks that fail twice climb the same ladder. After the top tier it stops and asks you. This replaced `/implement-and-review`.
 
-After the worker, the reviewer starts and the main session runs the plan's checks at the same time (`agent-state check` writes the commands and exit codes to `checks.txt` in the run dir); the reviewer reads that file before its verdict. Code-changing runs get their own worktree from `agent-state worktree <dir> <branch>`. `hc-agent` records each role's time in `state.md` (`<role>_secs`, shown under Timings in the closing report) and asks a role once to add a missing result block. Runs untouched for 24h are marked abandoned. `agent-state prune` lists `.worktree/*` checkouts that are clean, unused and whose exact head is merged (also squash-merged PRs via `gh`); `--remove` removes them with `git worktree remove`, never `--force`, and keeps the branches. A standing order ("don't ask me") is saved as `standing_order` in `state.md`, so it survives compaction and resume; it never widens what the run may push, merge or delete. Every edit workflow ends with the same closing report: diff stat, acceptance criteria, checks with exit codes, unverified, next action.
+After the worker, the reviewer starts and the main session runs the plan's checks at the same time (`agent-state check` writes the commands and exit codes to `checks.txt` in the run dir); the reviewer reads that file before its verdict. Code-changing runs get their own worktree from `agent-state worktree <dir> <branch>`. `hc-agent` records each role's time in `state.md` (`<role>_secs`, shown under Timings in the closing report) and asks a role once to add a missing result block. Runs untouched for 24h are marked abandoned. `agent-state prune` lists `.worktree/*` checkouts that are clean, unused and whose exact head is merged (also squash-merged PRs via `gh`); `--remove` removes them with `git worktree remove`, never `--force`, and keeps the branches. Worktree prune, standing orders, the decisions log and the `/verify` QA checks are adapted from [pkieltyka/factory](https://github.com/pkieltyka/factory) (MIT). A standing order ("don't ask me") is saved as `standing_order` in `state.md`, so it survives compaction and resume; it never widens what the run may push, merge or delete. Every edit workflow ends with the same closing report: diff stat, acceptance criteria, checks with exit codes, unverified, next action.
 
 Flags:
 - `plan=<path>`: use that plan (a bot handoff, or the output of `/scout-and-plan`) and skip scout and planner; the classifier runs on the plan alone.
@@ -285,7 +284,7 @@ Nothing a workflow writes goes into the repo (company repos often cannot hold yo
 
 Every role ends its report with a fenced json result (`status` ok, blocked or error, `files`, `ac`, `blocker`, `learned`, and `verdict` for reviewers). `bin/role-result <out-file> [field]` validates it and prints a field; the main session branches on those fields instead of parsing prose.
 
-Claude Code and Pi use the same paths and file names. `agent-state` refuses to write inside a git work tree, so state never lands in a repo. No migration: old `~/.agents/factory/<slug>/` dirs keep working for factory-lite, and `/tmp` or scratchpad files from earlier runs are not picked up.
+Claude Code and Pi use the same paths and file names. `agent-state` refuses to write inside a git work tree, so state never lands in a repo. `/tmp` or scratchpad files from earlier runs are not picked up.
 
 ## Herdr panes
 
