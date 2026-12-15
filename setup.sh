@@ -95,7 +95,7 @@ claude auth status >/dev/null 2>&1 && ok "claude" || claude auth login
 gh auth status >/dev/null 2>&1 && ok "gh" || gh auth login
 
 say "Pi packages (first start installs the ones in pi/settings.json)"
-pi --provider openrouter --model deepseek/deepseek-v4.1-flash --thinking low -p "Reply OK only." 2>/dev/null | tail -1 | grep -q OK \
+pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214 --thinking low -p "Reply OK only." 2>/dev/null | tail -1 | grep -q OK \
   && ok "pi answers through OpenRouter" || miss "pi did not answer: check the OpenRouter key and ZDR settings"
 
 report
