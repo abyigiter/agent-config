@@ -1,0 +1,218 @@
+{
+  "rulebook_version": 1,
+  "name": "agent-config",
+  "version": "1.0.0",
+  "description": "Destructive and shared-infra commands agents must ask before running (agent-config).",
+  "author": "agent-config",
+  "allowed_commands": [
+    "argocd",
+    "gcloud",
+    "gh",
+    "git",
+    "helm",
+    "kubectl",
+    "pulumi",
+    "terraform",
+    "tofu"
+  ],
+  "rules": [
+    {
+      "name": "block-push-main",
+      "command": "git",
+      "subcommand": "push",
+      "block_args": [
+        "main",
+        "master"
+      ],
+      "reason": "Never push to main/master: open a PR from a branch. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-push-delete",
+      "command": "git",
+      "subcommand": "push",
+      "block_args": [
+        "--delete",
+        "-d"
+      ],
+      "reason": "Deleting a remote branch is irreversible. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-pr-merge",
+      "command": "gh",
+      "subcommand": "pr",
+      "block_args": [
+        "merge"
+      ],
+      "reason": "Agents never merge PRs. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-repo-delete",
+      "command": "gh",
+      "subcommand": "repo",
+      "block_args": [
+        "delete",
+        "archive",
+        "rename"
+      ],
+      "reason": "Repo delete/archive/rename is irreversible. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-release-delete",
+      "command": "gh",
+      "subcommand": "release",
+      "block_args": [
+        "delete"
+      ],
+      "reason": "Deleting a release is irreversible. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-api-delete",
+      "command": "gh",
+      "subcommand": "api",
+      "block_args": [
+        "DELETE"
+      ],
+      "reason": "gh api DELETE changes GitHub state. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-kubectl-write",
+      "command": "kubectl",
+      "block_args": [
+        "delete",
+        "apply",
+        "create",
+        "edit",
+        "patch",
+        "replace",
+        "scale",
+        "rollout",
+        "drain",
+        "cordon",
+        "exec"
+      ],
+      "reason": "Cluster writes can hit shared or prod environments. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-helm-write",
+      "command": "helm",
+      "block_args": [
+        "install",
+        "upgrade",
+        "uninstall",
+        "delete",
+        "rollback"
+      ],
+      "reason": "Helm writes change a cluster. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-terraform-write",
+      "command": "terraform",
+      "block_args": [
+        "apply",
+        "destroy",
+        "import"
+      ],
+      "reason": "Infra writes need a human. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-tofu-write",
+      "command": "tofu",
+      "block_args": [
+        "apply",
+        "destroy",
+        "import"
+      ],
+      "reason": "Infra writes need a human. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-pulumi-write",
+      "command": "pulumi",
+      "block_args": [
+        "up",
+        "destroy",
+        "refresh",
+        "import",
+        "cancel",
+        "rm"
+      ],
+      "reason": "Infra writes need a human. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-gcloud-write",
+      "command": "gcloud",
+      "block_args": [
+        "delete",
+        "deploy",
+        "create",
+        "update",
+        "set-iam-policy",
+        "add-iam-policy-binding",
+        "remove-iam-policy-binding"
+      ],
+      "reason": "GCP writes can hit shared or prod environments. Ask the user to run it.",
+      "intent": "manual_only"
+    },
+    {
+      "name": "block-argocd-write",
+      "command": "argocd",
+      "subcommand": "app",
+      "block_args": [
+        "delete",
+        "sync",
+        "rollback",
+        "set"
+      ],
+      "reason": "ArgoCD writes change deployments. Ask the user to run it.",
+      "intent": "manual_only"
+    }
+  ],
+  "tests": [
+    {
+      "command": "git push origin main",
+      "expect": "blocked",
+      "rule": "block-push-main"
+    },
+    {
+      "command": "git push -u origin feat/x",
+      "expect": "allowed"
+    },
+    {
+      "command": "gh pr merge 12",
+      "expect": "blocked",
+      "rule": "block-pr-merge"
+    },
+    {
+      "command": "gh pr view 12",
+      "expect": "allowed"
+    },
+    {
+      "command": "kubectl -n payments delete pod api",
+      "expect": "blocked",
+      "rule": "block-kubectl-write"
+    },
+    {
+      "command": "kubectl get pods",
+      "expect": "allowed"
+    },
+    {
+      "command": "pulumi preview",
+      "expect": "allowed"
+    },
+    {
+      "command": "gcloud run deploy api",
+      "expect": "blocked",
+      "rule": "block-gcloud-write"
+    }
+  ]
+}
