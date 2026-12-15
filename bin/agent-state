@@ -16,6 +16,10 @@
 #   agent-state worktree <dir> <branch>    give the run its own worktree: <main checkout>/.worktree/<branch-slug>,
 #                                          created from origin's default branch (or reused if it already holds
 #                                          <branch>); records worktree= and branch= and prints the path
+#   agent-state prune [--remove]           list this repo's .worktree/* checkouts: removable when clean, not used
+#                                          by a running run, and its exact head is merged (in origin's default
+#                                          branch, or the head of a merged PR: squash merges); --remove removes
+#                                          those with `git worktree remove` (never --force, branches are kept)
 #   agent-state set <dir> key=value ...    update state.md
 #   agent-state get <dir> <key>            print a state.md value
 #   agent-state check <dir> -- <cmd...>    run cmd, append it, its output tail and exit code to <dir>/checks.txt, exit with its code
@@ -176,6 +180,38 @@ worktree() {
   print -r -- "$p"
 }
 
+prune() {
+  local remove=0 common main dflt r f wt head br why line
+  local -a used
+  [[ "${1:-}" == --remove ]] && remove=1
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "not in a git repo"
+  main="${common:h}"
+  dflt="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  r="$(root)"
+  for f in "$r"/runs/*/state.md(N.); do
+    [[ "$(get "${f:h}" status)" == running ]] && used+=("$(get "${f:h}" worktree)")
+  done
+  while IFS=$'\t' read -r wt head br; do
+    [[ "$wt" == "$main"/.worktree/* ]] || continue
+    why=""
+    if [[ -n "$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null)" ]]; then why="uncommitted changes"
+    elif (( ${used[(Ie)$wt]} )); then why="used by a running run"
+    elif [[ -n "$dflt" ]] && git merge-base --is-ancestor "$head" "$dflt" 2>/dev/null; then why=""
+    elif [[ -n "$br" ]] && command -v gh >/dev/null \
+      && gh pr list --head "$br" --state merged --json headRefOid --jq '.[].headRefOid' 2>/dev/null | grep -qx "$head"; then why=""
+    else why="head not merged"; fi
+    if [[ -n "$why" ]]; then
+      print -r -- "keep    $wt (${br:-detached}): $why"
+    elif (( remove )) && git worktree remove "$wt" 2>/dev/null; then
+      print -r -- "removed $wt (${br:-detached}); branch kept"
+    elif (( remove )); then
+      print -r -- "keep    $wt (${br:-detached}): git worktree remove refused"
+    else
+      print -r -- "remove  $wt (${br:-detached}): merged and clean"
+    fi
+  done < <(git worktree list --porcelain | awk '/^worktree /{w=substr($0,10);h="";b=""} /^HEAD /{h=$2} /^branch /{b=substr($2,12)} /^$/{if(w!="")print w"\t"h"\t"b; w=""} END{if(w!="")print w"\t"h"\t"b}')
+}
+
 check_cmd() {
   local d="${1:-}" out rc
   valid_dir "$d"; shift
@@ -199,6 +235,7 @@ case "$cmd" in
   run) new_run "$@" ;;
   find) find_run "$@" ;;
   worktree) (( $# == 2 )) || usage; worktree "$@" ;;
+  prune) prune "$@" ;;
   get) (( $# == 2 )) || usage; get "$@" ;;
   set) (( $# >= 2 )) || usage; set_state "$@" ;;
   check) check_cmd "$@" ;;
