@@ -8,11 +8,11 @@
       "description": "General coding agent on GLM 5.3 Flash"
     },
     "build": {
-      "model": "openrouter/deepseek/deepseek-v4.1-flash"
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1214"
     },
     "planner": {
       "mode": "primary",
-      "model": "openrouter/anthropic/claude-fable-5.1",
+      "model": "openrouter/anthropic/claude-fable-5.2",
       "description": "Fable planner: reads the codebase, writes PLAN.md, changes nothing else",
       "prompt": "You are a planning agent. Explore the codebase with read tools and bash (read-only commands only: ls, cat, grep, git log, git diff, etc.). Produce a detailed, step-by-step implementation plan and write it to PLAN.md. PLAN.md is the only file you may create or edit. Do not implement anything.",
       "permission": {
@@ -33,7 +33,7 @@
     },
     "orchestrator": {
       "mode": "primary",
-      "model": "openrouter/anthropic/claude-fable-5.1",
+      "model": "openrouter/anthropic/claude-fable-5.2",
       "description": "Plans with Fable, delegates code changes to @implementer",
       "prompt": "You plan and coordinate. Write the plan to PLAN.md, then break it into concrete tasks and delegate all code changes to @implementer. Review its results and iterate. The only file you may edit yourself is PLAN.md.",
       "permission": {
@@ -44,7 +44,7 @@
     },
     "implementer": {
       "mode": "subagent",
-      "model": "openrouter/deepseek/deepseek-v4.1-flash",
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
       "description": "Implements a well-specified coding task: writes and edits code, runs tests, reports back.",
       "steps": 30
     }

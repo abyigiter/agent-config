@@ -68,16 +68,16 @@ Antigravity uses the Pi column for every role: the same models, `role-agent` cha
 
 | Role | Claude Code | Pi |
 |---|---|---|
-| scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash --thinking high --tools read,grep,find,ls,bash --append-system-prompt ~/.agents/roles/scout.md` | same |
+| scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214 --thinking high --tools read,grep,find,ls,bash --append-system-prompt ~/.agents/roles/scout.md` | same |
 | planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt-file ~/.agents/roles/planner.md` | `role-agent planner` (GPT-6.3 Astra high; then Gemini 4 Neon, then Kimi K3.1 Pro) |
-| worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` | same |
+| worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214:nitro --thinking high` | same |
 | worker-glm (tier 2, Pi) | not used | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` |
 | worker-sonnet (tier 2) | `claude --model sonnet --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
 | worker-opus (tier 3) | `claude --model opus --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
 | worker-pro (tier 3, Pi) | not used | `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high` |
 | reviewer | `claude --model <sonnet\|opus> --effort medium --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt-file ~/.agents/roles/reviewer.md` | `role-agent reviewer [--level low\|medium\|high\|xhigh]` (Gemini 4 Neon, default high; falls back to DeepSeek V4 Pro) |
 | cr | `claude --permission-mode auto` (runs `/cr` itself) | not used: Pi's `/cr` runs `reviewer` and posts the review itself |
-| verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
+| verifier | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214:nitro --thinking high` (loads the `ego-browser` skill itself) | same |
 
 Planner and reviewer get Write (or `write`) for the report file only; their prompts still forbid editing code. `role-agent` (`bin/role-agent`) picks the first backend with quota. Planner only: GPT-6.3 Astra on the Codex CLI (read-only sandbox; its final message becomes the report; in a pane it waits for Enter after the report, relabeled `<role>-done` so it is never sent another task (`hc-agent` closes it at once for roles in `HC_AGENT_CLOSE_DONE`, planner by default; if the role is not in the list it stays open for reading and the next call opens a new pane); no probe, a failed run moves on). Then, for both roles: Gemini 4 Neon on the Antigravity CLI (`agy usage` not at 0%), Gemini 4 Neon on the Cursor CLI (a tiny probe passes), and last the OpenRouter model in pi. It prints the backend it chose and moves to the next one when a run fails, in a pane too for Codex. One-shot form: `role-agent <role> -p "<task>"`. To set the chain in a pane, put it in the command: `env ROLE_AGENT_BACKEND="codex pi" role-agent ...` (panes do not inherit your shell env); one backend forces it without the quota check. `ROLE_AGENT_OR_MODEL` swaps the pi model. Not `--agent planner|reviewer`: an agent definition's tool list overrides `--tools`, so they could not write the report.
 

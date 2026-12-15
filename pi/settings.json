@@ -10,7 +10,7 @@
     "openrouter/anthropic/claude-haiku-5.5": "xhigh",
     "openrouter/z-ai/glm-5.3-flash": "max",
     "openrouter/z-ai/glm-5.3-flash:nitro": "max",
-    "openrouter/deepseek/deepseek-v4.1-flash": "max",
+    "openrouter/deepseek/deepseek-v4.1-flash-1214": "max",
     "openrouter/openai/gpt-6-luna": "max"
   },
   "enabledModels": [
@@ -18,8 +18,7 @@
     "z-ai/glm-5.3",
     "z-ai/glm-5.3-flash",
     "z-ai/glm-5.3-flash:nitro",
-    "anthropic/claude-fable-5.1",
-    "deepseek/deepseek-v4.1-flash",
+    "deepseek/deepseek-v4.1-flash-1214",
     "openai/gpt-6.1-sol",
     "openai/gpt-6-luna",
     "openai/gpt-6-astra",
