@@ -131,6 +131,31 @@ if [[ -d "$HOME/.gemini" ]]; then
   done
 fi
 
+# ── Safety net ───────────────────────────────────────────────────────
+# Agents skip permission prompts (agy) or run alone in panes, so CC Safety Net (installed with Pi as
+# npm:cc-safety-net) hard-blocks destructive commands in Pi, Antigravity, Codex and Cursor. Its
+# built-in rules cover git/rm/secrets; safety-net/agent-config adds push to main, gh pr merge and
+# cluster/cloud writes. Copied, not linked: the safety net refuses symlinked rule files.
+sn_js="$HOME/.pi/agent/npm/node_modules/cc-safety-net/dist/bin/cc-safety-net.js"
+if [[ -f $sn_js ]] && command -v node >/dev/null; then
+  mkdir -p "$HOME/.cc-safety-net/rules/agent-config"
+  cp "$repo_dir/safety-net/agent-config/rulebook.json" "$HOME/.cc-safety-net/rules/agent-config/rulebook.json"
+  python3 - "$HOME/.cc-safety-net/rules/rule.json" <<'PY2'
+import json, os, sys
+p = sys.argv[1]
+d = json.load(open(p)) if os.path.exists(p) else {"version": 1}
+rules = d.setdefault("rules", [])
+if "agent-config" not in rules:
+    rules.append("agent-config")
+    json.dump(d, open(p, "w"), indent=2)
+PY2
+  command -v agy >/dev/null && node "$sn_js" install --agy-cli >/dev/null
+  command -v codex >/dev/null && node "$sn_js" install --codex >/dev/null
+  command -v cursor-agent >/dev/null && node "$sn_js" install --cursor >/dev/null
+else
+  echo "  CC Safety Net not found: install Pi packages (pi/settings.json lists npm:cc-safety-net) and re-run"
+fi
+
 # ── Trust ────────────────────────────────────────────────────────────
 # Agents should not ask "do you trust this folder?". Claude and Pi: once for all of $HOME.
 # Antigravity and Cursor trust exact folders only: shell/agents.zsh (sourced from ~/.zshrc)
