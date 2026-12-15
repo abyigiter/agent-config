@@ -174,7 +174,7 @@ Before the planner, the session classifies the task. Clear goal, scope, and done
 
 On BLOCK (bugs, design issues, or an unmet criterion) the worker fixes in the same pane and a fresh reviewer looks again; if it still blocks, the escalation ladder takes over: one fresh attempt per stronger tier (Claude Code: Sonnet, then Opus; Pi and Antigravity: GLM 5.4, then DeepSeek V4 Pro), recorded as `tier` in `state.md`. A blocked or errored worker and checks that fail twice climb the same ladder. After the top tier it stops and asks you. This replaced `/implement-and-review`.
 
-After the worker, the main session runs the plan's checks itself (`agent-state check` writes the commands and exit codes to `checks.txt` in the run dir) and hands that file to the reviewer as evidence. Every edit workflow ends with the same closing report: diff stat, acceptance criteria, checks with exit codes, unverified, next action.
+After the worker, the reviewer starts and the main session runs the plan's checks at the same time (`agent-state check` writes the commands and exit codes to `checks.txt` in the run dir); the reviewer reads that file before its verdict. Code-changing runs get their own worktree from `agent-state worktree <dir> <branch>`. `hc-agent` records each role's time in `state.md` (`<role>_secs`, shown under Timings in the closing report) and asks a role once to add a missing result block. Runs untouched for 24h are marked abandoned. Every edit workflow ends with the same closing report: diff stat, acceptance criteria, checks with exit codes, unverified, next action.
 
 Flags:
 - `plan=<path>`: use that plan (a bot handoff, or the output of `/scout-and-plan`) and skip scout and planner; the classifier runs on the plan alone.
