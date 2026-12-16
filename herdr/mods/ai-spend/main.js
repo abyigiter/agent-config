@@ -85,8 +85,11 @@ export default class AiSpend extends View {
       .child(h_flex().id("ai-spend").px(7).h(26).gap(6).items_center().rounded(6).cursor_pointer()
         .text_color(failed ? t.blocked : GREEN)
         .hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", (e) => { this.downX = e.position.x; })
         .on_click((_e, cx) => {
-          openOverlay({ mod: "ai-spend", kind: "popup", width: 320, props: { popup: true } });
+          // Below the header, under the total: the pointer's own spot would cover the top bar.
+          const x = Math.max(8, (this.downX ?? 600) - 300);
+          openOverlay({ mod: "ai-spend", kind: "popup", width: 320, at: { x, y: 54 }, props: { popup: true } });
           if (!this.loading && Date.now() - (d.at ?? 0) > 60000) this.refresh(cx);
         })
         .child(text)
