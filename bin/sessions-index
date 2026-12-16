@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""List old agent sessions from every harness as JSON, newest first, so Herdr can resume them.
+
+  sessions-index [--limit N]
+
+Each item: {harness, id, title, cwd, updated (epoch ms), argv}. `argv` resumes the session when run in `cwd`.
+Claude Code, Codex and Pi are read from their session files; Grok and Antigravity from their own list commands.
+File scans are cached in ~/.cache/sessions-index.json by path, mtime and size, so only changed files are re-read.
+"""
+import json, os, re, subprocess, sys, glob
+
+HOME = os.path.expanduser("~")
+CODEX_NAMES = {}
+# Sessions a workflow or a test started, not a person: role-agent panes and one-word probes.
+AUTO = re.compile(r"^(scout|planner|worker|reviewer|verifier|council|reply with only|acknowledge)\b", re.I)
+CACHE = os.path.join(HOME, ".cache", "sessions-index.json")
+HEAD, TAIL = 96 * 1024, 384 * 1024
+
+
+def read_head_tail(path, size, head_size=HEAD):
+    with open(path, "rb") as f:
+        head = f.read(head_size)
+        tail = b""
+        if size > head_size:
+            f.seek(max(head_size, size - TAIL))
+            tail = f.read()
+    return head.decode("utf-8", "replace"), tail.decode("utf-8", "replace")
+
+
+def lines(text):
+    for ln in text.split("\n"):
+        if ln.startswith("{"):
+            try:
+                yield json.loads(ln)
+            except ValueError:
+                pass
+
+
+def clean(s, n=110):
+    s = re.sub(r"\s+", " ", s or "").strip()
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def user_text(msg):
+    c = msg.get("content") if isinstance(msg, dict) else msg
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        for part in c:
+            if isinstance(part, dict) and part.get("type") in ("text", "input_text") and part.get("text"):
+                return part["text"]
+    return ""
+
+
+def noise(t):
+    t = t.strip()
+    return not t or t.startswith(("<", "Caveat:", "[Request interrupted", "# AGENTS.md", "<environment_context"))
+
+
+def claude(path, size):
+    head, tail = read_head_tail(path, size)
+    cwd = first = title = custom = ""
+    for o in lines(head):
+        cwd = cwd or o.get("cwd", "")
+        if not first and o.get("type") == "user" and not o.get("isMeta"):
+            t = user_text(o.get("message"))
+            if not noise(t):
+                first = t
+    for o in lines(tail):
+        if o.get("type") == "custom-title":
+            custom = o.get("customTitle") or custom
+        elif o.get("type") == "ai-title":
+            title = o.get("aiTitle") or title
+    return {"id": os.path.basename(path)[:-6], "title": clean(custom or title or first), "cwd": cwd, "has": bool(first or custom or title)}
+
+
+def codex_names():
+    names = {}
+    try:
+        for o in lines(open(os.path.join(HOME, ".codex", "session_index.jsonl")).read()):
+            if o.get("id") and o.get("thread_name"):
+                names[o["id"]] = o["thread_name"]
+    except OSError:
+        pass
+    return names
+
+
+def codex(path, size):
+    head, _ = read_head_tail(path, size, 768 * 1024)
+    cwd = sid = first = ""
+    for o in lines(head):
+        p = o.get("payload") or {}
+        if o.get("type") == "session_meta":
+            cwd, sid = p.get("cwd", ""), p.get("id", "")
+        elif not first and o.get("type") == "event_msg" and p.get("type") == "user_message":
+            t = p.get("message", "")
+            if not noise(t):
+                first = t
+        elif not first and o.get("type") == "response_item" and p.get("role") == "user":
+            t = user_text(p)
+            if not noise(t):
+                first = t
+    sid = sid or re.search(r"([0-9a-f-]{36})\.jsonl$", path).group(1)
+    name = CODEX_NAMES.get(sid, "")
+    return {"id": sid, "title": clean(name or first), "cwd": cwd, "has": bool(first or name)}
+
+
+def pi(path, size):
+    head, tail = read_head_tail(path, size)
+    cwd = sid = name = first = ""
+    for o in lines(head):
+        if o.get("type") == "session":
+            cwd, sid = o.get("cwd", ""), o.get("id", "")
+        elif o.get("type") == "session_info" and o.get("name"):
+            name = o["name"]
+        elif not first and o.get("type") == "message" and (o.get("message") or {}).get("role") == "user":
+            t = user_text(o["message"])
+            if not noise(t):
+                first = t
+    for o in lines(tail):
+        if o.get("type") == "session_info" and o.get("name"):
+            name = o["name"]
+    return {"id": sid, "path": path, "title": clean(name or first), "cwd": cwd, "has": bool(first or name)}
+
+
+def scan(harness, pattern, parse, cache, out):
+    for path in glob.glob(pattern, recursive=True):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        key = f"{harness}:{path}"
+        hit = cache.get(key)
+        if hit and hit["m"] == st.st_mtime and hit["s"] == st.st_size:
+            rec = hit["r"]
+        else:
+            try:
+                rec = parse(path, st.st_size)
+            except Exception:
+                continue
+            cache[key] = {"m": st.st_mtime, "s": st.st_size, "r": rec}
+        if rec.get("has") and rec.get("id"):
+            out.append({**rec, "harness": harness, "updated": int(st.st_mtime * 1000)})
+
+
+def table(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except Exception:
+        return []
+    return [ln for ln in r.stdout.split("\n") if re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-", ln)]
+
+
+def date_ms(s):
+    import datetime
+    try:
+        return int(datetime.datetime.strptime(s, "%Y-%m-%d %H:%M").timestamp() * 1000)
+    except ValueError:
+        try:
+            return int(datetime.datetime.strptime(s, "%Y-%m-%d").timestamp() * 1000)
+        except ValueError:
+            return 0
+
+
+def main():
+    global CODEX_NAMES
+    CODEX_NAMES = codex_names()
+    limit = int(sys.argv[sys.argv.index("--limit") + 1]) if "--limit" in sys.argv else 400
+    try:
+        cache = json.load(open(CACHE))
+    except (OSError, ValueError):
+        cache = {}
+    live = set()
+    items = []
+    scan("claude", f"{HOME}/.claude/projects/*/*.jsonl", claude, cache, items)
+    scan("codex", f"{HOME}/.codex/sessions/**/rollout-*.jsonl", codex, cache, items)
+    scan("pi", f"{HOME}/.pi/agent/sessions/*/*.jsonl", pi, cache, items)
+    for it in items:
+        live.add(f"{it['harness']}:{it.get('path') or ''}")
+    for ln in table(["grok", "sessions", "list", "--all", "--limit", "200"]):
+        m = re.match(r"^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
+        if m:
+            items.append({"harness": "grok", "id": m[1], "title": clean(m[5]), "cwd": "", "updated": date_ms(m[3])})
+    for ln in table(["agy", "conversations", "list", "--limit", "0", "--sort", "age"]):
+        m = re.match(r"^(\S+)\s+\S+\s+\S+\s+(\d{4}-\d\d-\d\d \d\d:\d\d)\s+\S+\s+(.*)$", ln)
+        if m:
+            items.append({"harness": "agy", "id": m[1], "title": clean(m[3]), "cwd": "", "updated": date_ms(m[2])})
+
+    for it in items:
+        h, i = it["harness"], it["id"]
+        it["argv"] = {
+            "claude": ["claude", "--resume", i],
+            "codex": ["codex", "--no-daemon", "resume", i],
+            "pi": ["pi", "--session", it.get("path", i)],
+            "grok": ["grok", "--resume", i],
+            "agy": ["zsh", "-ic", 'agy --conversation "$1"', "_", i],
+        }[h]
+        it["auto"] = bool(AUTO.match(it["title"])) or it["cwd"] in ("/private/tmp", "/tmp")
+        it["gone"] = bool(it["cwd"]) and not os.path.isdir(it["cwd"])
+        it.pop("path", None)
+        it.pop("has", None)
+    items.sort(key=lambda x: -x["updated"])
+
+    # Drop cache entries for files that are gone.
+    cache = {k: v for k, v in cache.items() if os.path.exists(k.split(":", 1)[1])}
+    try:
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        json.dump(cache, open(CACHE + ".tmp", "w"))
+        os.replace(CACHE + ".tmp", CACHE)
+    except OSError:
+        pass
+    json.dump(items[:limit], sys.stdout, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()

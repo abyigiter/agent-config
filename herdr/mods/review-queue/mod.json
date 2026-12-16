@@ -1,0 +1,2 @@
+{ "place": "none", "title": "Reviews",
+  "palette": [{ "title": "Review requests", "command": "pane.split", "args": { "direction": "right", "mod": "review-queue" }, "words": "github pr review queue" }] }

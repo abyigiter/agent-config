@@ -1,0 +1,2 @@
+{ "place": "none", "title": "AI spend",
+  "palette": [{ "title": "AI spend", "command": "pane.split", "args": { "direction": "down", "mod": "ai-spend" }, "words": "cost codeburn usage money" }] }

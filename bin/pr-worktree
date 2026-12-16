@@ -1,0 +1,67 @@
+#!/usr/bin/env zsh
+# pr-worktree [--fix <branch>] <owner/repo> <number>: give a PR its own worktree and print the path.
+# Finds the local clone of <owner/repo>: a main checkout named <repo> whose origin is that repo, in
+# $PR_WORKTREE_ROOTS (space-separated) or else ~/<repo> and ~/*/<repo>. The Herdr review-queue mod calls this.
+#   review (default)  <clone>/.worktree/pr-<number>, detached at the PR head (no local branch). Reused when
+#                     it exists: moved to the new head if clean, left as is if it has changes.
+#   --fix <branch>    <clone>/.worktree/fix-<number> on local branch <branch> (the PR's head branch, tracking
+#                     origin), fast-forwarded to origin. /fix-pr-reviews needs the branch checked out under its
+#                     own name. Refuses when that branch is already checked out in another worktree.
+# `agent-state prune` lists both kinds once their branch or PR is merged.
+emulate -L zsh
+setopt err_return pipe_fail extended_glob
+
+fix_branch=""
+if [[ "${1:-}" == --fix ]]; then fix_branch="${2:?usage: pr-worktree --fix <branch> <owner/repo> <number>}"; shift 2; fi
+repo="${1:?usage: pr-worktree [--fix <branch>] <owner/repo> <number>}" num="${2:?usage: pr-worktree [--fix <branch>] <owner/repo> <number>}"
+[[ "$num" == <-> ]] || { print -u2 "pr-worktree: PR number must be digits: $num"; exit 2; }
+[[ -z "$fix_branch" || "$fix_branch" == [A-Za-z0-9]([A-Za-z0-9._/-])# ]] || { print -u2 "pr-worktree: odd branch name: $fix_branch"; exit 2; }
+
+if [[ -n "${PR_WORKTREE_ROOTS:-}" ]]; then roots=(${=PR_WORKTREE_ROOTS}); else roots=($HOME $HOME/*(N/)); fi
+clone=""
+for r in $roots; do
+  d="$r/${repo:t}"
+  [[ -d "$d/.git" ]] || continue  # a main checkout has a .git folder; worktrees have a .git file
+  url="$(git -C "$d" remote get-url origin 2>/dev/null)" || continue
+  # https://github.com/o/r(.git) and git@github.com:o/r(.git) both end in o/r.
+  url="${${url%.git}:l}"
+  [[ "$url" == */${repo:l} || "$url" == *:${repo:l} ]] && { clone="$d"; break; }
+done
+[[ -n "$clone" ]] || { print -u2 "pr-worktree: no clone of $repo in ${PR_WORKTREE_ROOTS:-~/${repo:t} or ~/*/${repo:t}} (set PR_WORKTREE_ROOTS)"; exit 1; }
+
+if [[ -n "$fix_branch" ]]; then
+  git -C "$clone" fetch -q origin "$fix_branch"
+  wt="$clone/.worktree/fix-$num"
+  if [[ ! -e "$wt/.git" ]]; then
+    if git -C "$clone" show-ref --verify --quiet "refs/heads/$fix_branch"; then
+      other="$(git -C "$clone" worktree list --porcelain | B="refs/heads/$fix_branch" awk '/^worktree /{w=substr($0,10)} $0=="branch "ENVIRON["B"]{print w; exit}')"
+      [[ -z "$other" ]] || { print -u2 "pr-worktree: $fix_branch is already checked out in $other: run /fix-pr-reviews there"; exit 1; }
+      git -C "$clone" worktree add -q "$wt" "$fix_branch"
+    else
+      git -C "$clone" worktree add -q --track -b "$fix_branch" "$wt" "origin/$fix_branch"
+    fi
+  fi
+  git -C "$wt" rev-parse --verify -q "$fix_branch@{upstream}" >/dev/null || git -C "$wt" branch -q --set-upstream-to="origin/$fix_branch" "$fix_branch"
+  [[ "$(git -C "$wt" branch --show-current)" == "$fix_branch" ]] || { print -u2 "pr-worktree: $wt is not on $fix_branch"; exit 1; }
+  if [[ -z "$(git -C "$wt" status --porcelain)" ]]; then
+    git -C "$wt" merge -q --ff-only "origin/$fix_branch" 2>/dev/null || print -u2 "pr-worktree: $fix_branch is not a fast-forward of origin: left at $(git -C "$wt" rev-parse --short HEAD)"
+  else
+    print -u2 "pr-worktree: $wt has uncommitted changes, left at $(git -C "$wt" rev-parse --short HEAD)"
+  fi
+  print -r -- "$wt"
+  exit 0
+fi
+
+git -C "$clone" fetch -q origin "refs/pull/$num/head"
+head="$(git -C "$clone" rev-parse FETCH_HEAD)"
+wt="$clone/.worktree/pr-$num"
+if [[ -e "$wt/.git" ]]; then
+  if [[ -z "$(git -C "$wt" status --porcelain)" ]]; then
+    git -C "$wt" checkout -q --detach "$head"
+  else
+    print -u2 "pr-worktree: $wt has uncommitted changes, left at $(git -C "$wt" rev-parse --short HEAD)"
+  fi
+else
+  git -C "$clone" worktree add -q --detach "$wt" "$head"
+fi
+print -r -- "$wt"

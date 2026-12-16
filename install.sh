@@ -31,6 +31,17 @@ ln -sfn "$repo_dir/bin/agent-run" "$HOME/.local/bin/agent-run"
 ln -sfn "$repo_dir/bin/role-result" "$HOME/.local/bin/role-result"
 ln -sfn "$repo_dir/bin/agy-title" "$HOME/.local/bin/agy-title"
 ln -sfn "$repo_dir/bin/agent-trust" "$HOME/.local/bin/agent-trust"
+ln -sfn "$repo_dir/bin/pr-worktree" "$HOME/.local/bin/pr-worktree"
+ln -sfn "$repo_dir/bin/sessions-index" "$HOME/.local/bin/sessions-index"
+# Herdr mods (review-queue, ai-spend, sessions): copied, not linked, because Herdr skips symlinked mod folders.
+# Herdr hot-reloads them; rerun install.sh after editing one here.
+if [[ -d "$HOME/.config/herdr-app/mods" ]]; then
+  for m in "$repo_dir/herdr/mods/"*(/); do
+    mkdir -p "$HOME/.config/herdr-app/mods/${m:t}"
+    cp "$m"/*.js "$m"/mod.json "$HOME/.config/herdr-app/mods/${m:t}/"
+  done
+  command -v codeburn >/dev/null || print "install.sh: the ai-spend Herdr mod needs codeburn: npm i -g codeburn"
+fi
 # Per-repo workflow state and memory live here, never inside a repo.
 mkdir -p "$HOME/.agents/repos"
 if git -C "$HOME/.agents/repos" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
