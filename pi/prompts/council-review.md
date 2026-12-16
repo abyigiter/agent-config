@@ -1,5 +1,5 @@
 ---
-description: Three blind reviewers (GLM 5.4, DeepSeek V4 Pro, Kimi K3.1 Pro) review a PR or diff in parallel panes; the main session merges, dedupes and ranks by agreement
+description: Three blind reviewers (GLM 5.4, GPT-6.3 Astra, Kimi K3.1 Pro) review a PR or diff in parallel panes; the main session merges, dedupes and ranks by agreement
 ---
 Follow `~/.claude/commands/council-review.md` exactly, reading `$ARGUMENTS` there as: $@
 

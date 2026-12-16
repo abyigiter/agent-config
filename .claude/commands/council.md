@@ -1,10 +1,10 @@
 ---
-description: Three blind planners on different models (Fable, DeepSeek V4 Pro, Kimi K3.1 Pro) answer a plan or decision question in parallel panes; the main session merges them into one plan or decision memo.
+description: Three blind planners on different models (Fable, GPT-6.3 Astra, Kimi K3.1 Pro) answer a plan or decision question in parallel panes; the main session merges them into one plan or decision memo.
 argument-hint: <question, design choice, or task to plan>
 ---
 Council on: $ARGUMENTS
 
-Read `~/.claude/workflow-panes.md` first and follow its Council section (role `planner`, members `opus` (runs Fable), `deepseek`, `kimi`). Workflow name: `council`. `/implement` calls this for its plan step; then the question is the task, and the context is the scout's output plus settled decisions.
+Read `~/.claude/workflow-panes.md` first and follow its Council section (role `planner`, members `opus` (runs Fable), `astra`, `kimi`). Workflow name: `council`. `/implement` calls this for its plan step; then the question is the task, and the context is the scout's output plus settled decisions.
 
 1. If the question is trivial or already settled, answer it directly and stop. Say why in one line.
 2. Gather context once, so all members start from the same facts: the scout's output if called from `/implement`, otherwise run `scout` on the code the question touches. Skip the scout for questions that need no code.

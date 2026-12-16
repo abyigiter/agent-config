@@ -21,4 +21,7 @@ tmp/
 
 # Hermes .env (API keys — never commit)
 .env
-hermes/.env
+hermes/.env# Written by the Herdr app into every mod folder
+herdr/mods/*/gpui-kit.d.ts
+herdr/mods/*/herdr.d.ts
+herdr/mods/*/jsconfig.json
