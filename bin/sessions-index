@@ -4,7 +4,7 @@
   sessions-index [--limit N]
 
 Each item: {harness, id, title, cwd, updated (epoch ms), argv}. `argv` resumes the session when run in `cwd`.
-Claude Code, Codex and Pi are read from their session files; Grok and Antigravity from their own list commands.
+Claude Code and Codex are read from their session files; Grok and Antigravity from their own list commands.
 File scans are cached in ~/.cache/sessions-index.json by path, mtime and size, so only changed files are re-read.
 """
 import json, os, re, subprocess, sys, glob
@@ -105,24 +105,6 @@ def codex(path, size):
     return {"id": sid, "title": clean(name or first), "cwd": cwd, "has": bool(first or name)}
 
 
-def pi(path, size):
-    head, tail = read_head_tail(path, size)
-    cwd = sid = name = first = ""
-    for o in lines(head):
-        if o.get("type") == "session":
-            cwd, sid = o.get("cwd", ""), o.get("id", "")
-        elif o.get("type") == "session_info" and o.get("name"):
-            name = o["name"]
-        elif not first and o.get("type") == "message" and (o.get("message") or {}).get("role") == "user":
-            t = user_text(o["message"])
-            if not noise(t):
-                first = t
-    for o in lines(tail):
-        if o.get("type") == "session_info" and o.get("name"):
-            name = o["name"]
-    return {"id": sid, "path": path, "title": clean(name or first), "cwd": cwd, "has": bool(first or name)}
-
-
 def scan(harness, pattern, parse, cache, out):
     for path in glob.glob(pattern, recursive=True):
         try:
@@ -174,7 +156,6 @@ def main():
     items = []
     scan("claude", f"{HOME}/.claude/projects/*/*.jsonl", claude, cache, items)
     scan("codex", f"{HOME}/.codex/sessions/**/rollout-*.jsonl", codex, cache, items)
-    scan("pi", f"{HOME}/.pi/agent/sessions/*/*.jsonl", pi, cache, items)
     for it in items:
         live.add(f"{it['harness']}:{it.get('path') or ''}")
     for ln in table(["grok", "sessions", "list", "--all", "--limit", "200"]):
@@ -191,7 +172,6 @@ def main():
         it["argv"] = {
             "claude": ["claude", "--resume", i],
             "codex": ["codex", "--no-daemon", "resume", i],
-            "pi": ["pi", "--session", it.get("path", i)],
             "grok": ["grok", "--resume", i],
             "agy": ["zsh", "-ic", 'agy --conversation "$1"', "_", i],
         }[h]
