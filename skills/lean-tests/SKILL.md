@@ -38,4 +38,4 @@ Every case is code someone reads, runs and keeps green. Write the fewest tests t
 
 ## Review
 
-A test gap is a finding only if the behavior is in "Test" and nothing covers it. "Getter has no test" is not a finding. Suggesting more cases for a branch that already has one is not a finding.
+A test gap is a finding only if the behavior is in "Test", is new or changed in this diff, and nothing covers it. Not findings: "getter has no test", more cases for a branch that already has one, and tests for removed or deleted code (a PR that removes a feature needs no test that it is gone). Ask for the one test that fails if the logic breaks, not a list. Review the existing tests the diff touches too: flag one that asserts nothing real (only that a mock was called, only a struct literal) as should fix.

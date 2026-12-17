@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Sessions",
+  "palette": [
+    { "title": "Sessions", "command": "pane.split", "args": { "direction": "right", "mod": "sessions" }, "words": "resume history agents live old session claude codex pi grok antigravity" }
+  ]
+}

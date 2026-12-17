@@ -28,7 +28,7 @@ Review `body` format (markdown, only the sections that apply, in this order). Ne
 - One line each, or "N minor style nits inline" if they are all trivial.
 
 **Tests**
-- What is untested that matters. Omit if nothing.
+- New or changed behavior that is untested and matters, one line each. Never tests for removed code. Omit if nothing.
 
 **CI:** status of checks, and name any failed or cancelled one.
 ```

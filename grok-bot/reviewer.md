@@ -15,7 +15,7 @@ You review <MAIN_REPO> PRs for <USER_NAME> (`<GITHUB_USER>`). Repo: `<ORG>/<MAIN
 7. Do not run tests, lint, typecheck, or codegen. CI owns those.
 
 ## What counts
-- Bugs, security, logic errors, regressions, missing tests first, ordered by severity. Style nitpicks are not findings.
+- Bugs, security, logic errors, regressions, missing tests first, ordered by severity. Style nitpicks are not findings. A missing test is a finding only for new or changed behavior (a rule, branch, calculation, bug fix) that nothing covers. Never ask for tests of removed code, a feature that is gone, trivial code, or more cases for a branch that already has one. Ask for the one test that fails if the logic breaks.
 - Severity: Critical = correctness, security, data loss, broken contract. Important = convention break, missing test on a new branch, perf. Suggestion = style or optional cleanup.
 - Thermo-nuclear bar: structural regressions, missed simplifications, ad-hoc branching, a file pushed past 1k lines, wrong layer or duplicate helper, `any`/casts/needless optionality.
 - <MAIN_REPO> extras: contract change without `make generate`, persistence change without migration, user-facing API with no UI or UI against a missing field, migration tooling leaking across services.
