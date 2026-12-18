@@ -7,7 +7,7 @@
 //   Review  a harness and model (council or one reviewer on Claude Code, Pi, Antigravity, Codex or Grok).
 //           It works in <clone>/.worktree/pr-<n> and posts nothing to the PR: read the findings, then post.
 //   Fix     your own open PR with unresolved threads: /fix-pr-reviews on Claude Code, Pi or Antigravity, in
-//           <clone>/.worktree/fix-<n> on the PR's branch. It stops before pushing unless "Push when done".
+//           <clone>/.worktree/fix-<n> on the PR's branch. It pushes, replies and resolves unless "Push when done" is turned off.
 // Worktrees come from bin/pr-worktree.
 //
 // Optional local settings, never in the repo: ~/.agents/review-queue.json
@@ -37,7 +37,7 @@ const plain = (pr) => `Review PR ${pr.repository.nameWithOwner}#${pr.number} ("$
 // Antigravity takes its first message from -i, and the `agy` shell function adds trust and skip-permissions,
 // so it goes through an interactive zsh. `fix` is set where /fix-pr-reviews exists.
 const agy = (text) => ["zsh", "-ic", 'agy -i "$1"', "_", text];
-const fixText = (pr, push) => `/fix-pr-reviews ${pr.url}${push ? " push" : ""}`;
+const fixText = (pr, push) => `/fix-pr-reviews ${pr.url}${push ? "" : " nopush"}`;
 const HARNESSES = [
   { group: "Claude Code", items: [
     { key: "claude-council", label: "Council", note: "Opus + Astra + Kimi", launch: (pr) => ({ argv: ["claude"], task: `/council-review ${pr.url}` }) },
@@ -248,7 +248,7 @@ export default class ReviewQueue extends View {
     this.reviewKey = shared("review-queue.model") ?? "claude-council";
     this.fixKey = shared("review-queue.fixModel") ?? "claude-opus";
     this.effort = shared("review-queue.effort") ?? "high";
-    this.push = false;
+    this.push = true;
     this.open = false;
     this.err = "";
     this.tas = {
@@ -371,7 +371,7 @@ export default class ReviewQueue extends View {
       const p = picker(FIX_ITEMS, this.fixKey, (k) => { this.fixKey = k; }, "fix");
       return frame(
         header("Fix review comments"), prLine,
-        div().text_size(10.5).text_color(t.dim).child(`${th.open} unresolved thread${th.open === 1 ? "" : "s"}. The workflow reads every comment, fixes the valid ones, shows you the diff, then replies to and resolves the threads. Nothing is pushed until you say so.`),
+        div().text_size(10.5).text_color(t.dim).child(`${th.open} unresolved thread${th.open === 1 ? "" : "s"}. The workflow reads every comment, fixes the valid ones, shows you the diff, then replies to and resolves the threads. It pushes to the PR branch, then replies and resolves, unless you turn Push off.`),
         field("Additional context (optional)", Textarea.new(this.textarea("fix")).p(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(11.3)),
         field("Harness", p.el),
         !this.open
