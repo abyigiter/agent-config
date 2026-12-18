@@ -2,7 +2,7 @@
 description: Reviewer finds changed code with no tests, worker (DeepSeek Flash Nitro via Pi) writes them. Tests only, no production edits.
 argument-hint: [scope, default current diff] [resume]
 ---
-Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow it for every role (panes in Herdr, fallback otherwise). Workflow name: `test-gap`. Reviewer effort: medium. Reviewer pick: see Model picks in the panes file.
+Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow it for every role (panes in Herdr, fallback otherwise). Workflow name: `test-gap`. Reviewer: GPT-6.3 Astra at `--level medium`, see Model picks in the panes file.
 
 1. Run `reviewer` on the current diff (or "$ARGUMENTS" if given). Task: list changed or new behavior that has no test, judged by the `lean-tests` skill (`~/.agents/skills/lean-tests/SKILL.md`): only behavior the code clearly defines; trivial, framework and generated code are never gaps. For each gap give the file, function, the behavior to assert, and the nearest existing test file or pattern to copy. Report gaps only, no style findings. If there are none, say NO GAPS.
 2. If there are no gaps, stop and say so.
