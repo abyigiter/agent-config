@@ -68,6 +68,8 @@ State each pick and why in one line before calling the role.
 
 Antigravity uses the Pi column for every role: the same models, `role-agent` chains, panes and fallback (its skills mirror the Pi prompts, see `antigravity/`).
 
+Codex (the `cr` and `implement` skills in `codex/skills/`) uses the Pi column too, with one change: the reviewer is `env ROLE_AGENT_BACKEND="codex agy cursor pi" role-agent reviewer [--level ...]`, so GPT-6.3 Astra reviews (read-only sandbox, final message is the report) and Gemini 4 Neon then DeepSeek V4 Pro are the fallback. The planner is already Astra first in `role-agent`. Scout and worker stay DeepSeek via Pi.
+
 | Role | Claude Code | Pi |
 |---|---|---|
 | scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214 --thinking high --tools read,grep,find,ls,bash --append-system-prompt ~/.agents/roles/scout.md` | same |
