@@ -4,7 +4,7 @@ description: >-
   Addresses GitHub review comments on the user's own PR as its author. Use when
   the user asks to check or fix PR review feedback, nits, or bot comments
   (Claude, Copilot), or pastes a review thread. Reads every human and bot
-  comment, fixes easy items now, adds a follow-up commit. Not for posting a
+  comment, fixes easy items now, then commits, pushes and replies/resolves threads without asking. Not for posting a
   review (/code-review) or new feature work.
 ---
 
@@ -31,7 +31,9 @@ Bugra is the author. Check **every** review. Teammates and bots count the same. 
 | Defer | No, unless it is actually hard or a product decision. Ask; do not TODO it. |
 | Duplicates | Fix once. Do not implement the same nit three times. |
 | His comments | `abyigiter` is his own note, not a reviewer. Still follow it if it is an instruction. |
-| Commit | New follow-up commit. No amend. Commit only if he asked. |
+| Commit | New follow-up commit. No amend. Always, once the fixes are in. |
+| Push | Always, plain `git push`, never force. Skip only if he says not to. |
+| Reply and resolve | Always, after the push. Fixed or stale: reply `Fixed in <sha>` and resolve the thread. Disagree or question: reply and leave it open. |
 | Extra work | None beyond the comments. No adjacent refactors. |
 | Checks | Fast, scoped Make (`development`). |
 | CI | Do not poll. |
@@ -92,8 +94,9 @@ Do not argue with cheap nits. If the suggestion is harmless and local, take it.
 3. Print the list in chat: fix / add-test / disagree / ask. Then start fixing. Do not wait for triage unless something is **ask**.
 4. Edit only what those items require. Follow `development`.
 5. Run scoped Make for touched packages.
-6. Reply on threads that asked a question or that you disagreed with. Skip "done" spam on a pile of nits unless he asked to reply.
-7. Commit if he asked. Push if he asked. Give the PR URL. Stop.
+6. Commit as one follow-up commit and push. Do not wait for him to say push.
+7. Reply on every open thread you handled and resolve the ones you fixed (replies and resolve calls are in `/fix-pr-reviews` step 8). Disagree and question threads stay open for the reviewer. Review bodies and issue comments: one `gh pr comment` that answers each.
+8. Give the PR URL. Stop.
 
 Disagree reply: one or two sentences, why the code stays. No essay.
 
