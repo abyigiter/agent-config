@@ -33,6 +33,7 @@ ln -sfn "$repo_dir/bin/agy-title" "$HOME/.local/bin/agy-title"
 ln -sfn "$repo_dir/bin/agent-trust" "$HOME/.local/bin/agent-trust"
 ln -sfn "$repo_dir/bin/pr-worktree" "$HOME/.local/bin/pr-worktree"
 ln -sfn "$repo_dir/bin/sessions-index" "$HOME/.local/bin/sessions-index"
+ln -sfn "$repo_dir/bin/skill-inject" "$HOME/.local/bin/skill-inject"
 # Herdr mods (review-queue, ai-spend, sessions): copied, not linked, because Herdr skips symlinked mod folders.
 # Herdr hot-reloads them; rerun install.sh after editing one here.
 if [[ -d "$HOME/.config/herdr-app/mods" ]]; then
@@ -78,6 +79,8 @@ for src in "$repo_dir"/skills/*/; do
   [[ -f "$src/SKILL.md" ]] || continue
   link_skill "${src%/}" "$(basename "$src")"
 done
+# Which file or command loads which skill's rules (bin/skill-inject reads it; a repo adds .agents/skill-triggers.json).
+ln -sfn "$repo_dir/skills/triggers.json" "$HOME/.agents/skill-triggers.json"
 
 if [[ -d "$repo_dir/local/skills" ]]; then
   for s in "$repo_dir/local/skills"/*; do
@@ -127,6 +130,17 @@ mkdir -p "$HOME/.pi/agent/prompts"
 ln -sfn "$repo_dir/pi/prompts/"*.md "$HOME/.pi/agent/prompts/"
 mkdir -p "$HOME/.pi/agent/extensions"
 ln -sfn "$repo_dir/pi/extensions/"*.ts "$HOME/.pi/agent/extensions/"
+
+# ── Codex workflow skills ─────────────────────────────────────────────
+# /cr and /implement for Codex (codex/skills), linked only into ~/.codex/skills. Never replaces a real folder of yours.
+for src in "$repo_dir"/codex/skills/*(/N); do
+  dest="$HOME/.codex/skills/${src:t}"
+  if [[ -e "$dest" && ! -L "$dest" ]]; then
+    print -u2 "install.sh: skipping $dest: not a link"
+    continue
+  fi
+  ln -sfn "$src" "$dest"
+done
 
 # ── Antigravity ──────────────────────────────────────────────────────
 # Only when Antigravity is installed. Never replaces a real file or folder of yours.
@@ -185,6 +199,29 @@ PY
 fi
 grep -qs 'agent-config/shell/agents.zsh' "$HOME/.zshrc" \
   || print "\nsource ${(q)repo_dir}/shell/agents.zsh  # agent-config/shell/agents.zsh: agent trust, agy title" >> "$HOME/.zshrc"
+
+# Claude Code hooks for bin/skill-inject (skill rules load when a matching file or command is touched).
+# Adds two entries to ~/.claude/settings.json once; never touches the rest of the file.
+if [[ -f "$HOME/.claude/settings.json" ]]; then
+  python3 - "$HOME/.claude/settings.json" <<'PY' || print -u2 "install.sh: could not add the skill-inject hooks to Claude settings"
+import json, os, sys, tempfile
+p = sys.argv[1]; d = json.load(open(p)); hooks = d.setdefault("hooks", {})
+want = [
+    ("PreToolUse", "Read|Edit|Write|MultiEdit|Bash", "skill-inject --harness claude"),
+    ("SessionStart", "compact", "skill-inject --reset"),
+]
+changed = False
+for event, matcher, cmd in want:
+    groups = hooks.setdefault(event, [])
+    if not any(h.get("command") == cmd for g in groups for h in g.get("hooks", [])):
+        groups.append({"matcher": matcher, "hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
+        changed = True
+if changed:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p))
+    with os.fdopen(fd, "w") as f: json.dump(d, f, indent=2)
+    os.chmod(tmp, 0o600); os.replace(tmp, p)
+PY
+fi
 
 # Drop links into this repo whose target was removed (renamed or deleted workflows, agents, extensions, skills).
 for l in "$HOME"/.pi/agent/{agents,prompts,extensions}/*(N@) "$HOME"/.claude/{agents,commands}/*(N@) "$HOME"/{.agents,.claude,.codex}/skills/*(N@) "$HOME"/.gemini/config/{rules,skills}/*(N@); do

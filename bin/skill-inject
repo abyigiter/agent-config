@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Load a skill's rules into the agent's context when it touches a matching file or runs a matching command.
+
+Hook adapter for Claude Code (PreToolUse) and Pi (tool_call extension). Reads the hook JSON on stdin:
+  {"session_id", "cwd", "tool_name", "tool_input": {"file_path"|"path"|"command"}}
+Triggers come from ~/.agents/skill-triggers.json (installed from skills/triggers.json) plus
+<repo>/.agents/skill-triggers.json, merged. A rule: {"skills": [...], "paths": [globs], "commands": [regexes], "block": bool}.
+A skill is looked up in <repo>/.agents/skills, <repo>/.claude/skills, then ~/.agents/skills; one that does not
+exist is skipped, so a global rule costs nothing in a repo without that skill. Each skill loads once per session
+(`--reset` after compaction clears it).
+
+  skill-inject --harness claude   prints the PreToolUse hook JSON (nothing when there is nothing to load)
+  skill-inject --harness pi       prints {"text": "..."} (nothing when there is nothing to load)
+  skill-inject --reset            reads {"session_id"} and forgets what was loaded
+A rule with "block": true denies the first matching call (Claude) with the rules as the reason, so the retry has
+them in context; Pi always blocks the first call the same way, since its hook cannot add context to a call.
+"""
+import fnmatch, json, os, re, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(HOME, ".cache", "skill-inject")
+MAX_SKILL, MAX_TOTAL = 24_000, 40_000
+FILE_TOOLS = {"read", "edit", "write", "multiedit", "notebookedit"}
+
+
+def load_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def repo_root(cwd):
+    try:
+        out = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or cwd
+    except Exception:
+        return cwd
+
+
+def glob_re(pat):
+    """'**' crosses folders, '*' and '?' do not; a pattern with no '/' matches the name in any folder."""
+    if "/" not in pat:
+        pat = "**/" + pat
+    out, i = "", 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out += "(?:.*/)?"; i += 3
+        elif pat.startswith("**", i):
+            out += ".*"; i += 2
+        elif pat[i] == "*":
+            out += "[^/]*"; i += 1
+        elif pat[i] == "?":
+            out += "[^/]"; i += 1
+        else:
+            out += re.escape(pat[i]); i += 1
+    return re.compile("^" + out + "$")
+
+
+def find_skill(name, root):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        return None
+    for base in (root, HOME):
+        for sub in (".agents/skills", ".claude/skills"):
+            p = os.path.join(base, sub, name, "SKILL.md")
+            if os.path.isfile(p):
+                return p
+    return None
+
+
+def body(path):
+    text = open(path, encoding="utf-8").read()
+    if text.startswith("---"):
+        parts = text.split("\n---", 1)
+        if len(parts) == 2:
+            text = parts[1].lstrip("-\n")
+    return text.strip()[:MAX_SKILL]
+
+
+def state_file(session):
+    return os.path.join(STATE, re.sub(r"[^A-Za-z0-9_.-]", "_", session or "none") + ".json")
+
+
+def main():
+    args = sys.argv[1:]
+    harness = args[args.index("--harness") + 1] if "--harness" in args else "claude"
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    session = str(data.get("session_id") or "")
+    sf = state_file(session)
+
+    if "--reset" in args:
+        try:
+            os.remove(sf)
+        except OSError:
+            pass
+        return 0
+
+    tool = str(data.get("tool_name") or "").lower()
+    ti = data.get("tool_input") or {}
+    cwd = data.get("cwd") or os.getcwd()
+    root = repo_root(cwd)
+    path = ti.get("file_path") or ti.get("path") or ""
+    command = ti.get("command") or "" if tool == "bash" else ""
+    if tool in FILE_TOOLS and path:
+        rel = os.path.relpath(path if os.path.isabs(path) else os.path.join(cwd, path), root)
+    else:
+        rel = ""
+    if not rel and not command:
+        return 0
+
+    rules = load_json(os.path.join(HOME, ".agents", "skill-triggers.json")).get("rules", []) \
+        + load_json(os.path.join(root, ".agents", "skill-triggers.json")).get("rules", [])
+    wanted, block = [], False
+    for r in rules:
+        hit = (rel and any(glob_re(g).match(rel) for g in r.get("paths", []))) \
+            or (command and any(re.search(c, command) for c in r.get("commands", [])))
+        if not hit:
+            continue
+        for s in r.get("skills", []):
+            if s not in wanted:
+                wanted.append(s)
+        block = block or bool(r.get("block"))
+
+    done = set(load_json(sf).get("loaded", []))
+    chunks, new = [], []
+    total = 0
+    for s in wanted:
+        if s in done:
+            continue
+        p = find_skill(s, root)
+        if not p:
+            continue
+        b = body(p)
+        if total + len(b) > MAX_TOTAL:
+            break
+        total += len(b)
+        chunks.append(f"## Rules: {s} ({p})\n\n{b}")
+        new.append(s)
+    if not new:
+        return 0
+
+    os.makedirs(STATE, exist_ok=True)
+    with open(sf, "w") as f:
+        json.dump({"loaded": sorted(done | set(new)), "t": time.time()}, f)
+    for old in os.listdir(STATE):  # state of sessions untouched for 3 days
+        op = os.path.join(STATE, old)
+        try:
+            if time.time() - os.path.getmtime(op) > 3 * 86400:
+                os.remove(op)
+        except OSError:
+            pass
+
+    why = "These repo rules apply to what you are about to touch (" + ", ".join(new) + "). Follow them.\n\n" + "\n\n".join(chunks)
+    if harness == "pi":
+        print(json.dumps({"text": why + "\n\nThe rules are loaded. Run the same tool call again."}))
+    elif block:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": why + "\n\nThe rules are loaded. Run the same command again."}}))
+    else:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": why}}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
