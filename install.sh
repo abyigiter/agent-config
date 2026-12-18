@@ -174,9 +174,18 @@ if "agent-config" not in rules:
     rules.append("agent-config")
     json.dump(d, open(p, "w"), indent=2)
 PY2
-  command -v agy >/dev/null && node "$sn_js" install --agy-cli >/dev/null
-  command -v codex >/dev/null && node "$sn_js" install --codex >/dev/null
-  command -v cursor-agent >/dev/null && node "$sn_js" install --cursor >/dev/null
+  # Install each agent's hook once per safety-net version. Re-running the installer rewrites the plugin
+  # files, and Codex then asks to approve the hook again ("plugin contents changed").
+  sn_ver="$(node -p 'require(process.argv[1]).version' "${sn_js:h:h:h}/package.json" 2>/dev/null)"
+  sn_stamp() {  # sn_stamp <agent> <flag> <binary>
+    command -v "$3" >/dev/null || return 0
+    local f="$HOME/.cc-safety-net/.installed-$1"
+    [[ -n "$sn_ver" && "$(cat "$f" 2>/dev/null)" == "$sn_ver" ]] && return 0
+    node "$sn_js" install "$2" >/dev/null && [[ -n "$sn_ver" ]] && print -r -- "$sn_ver" > "$f"
+  }
+  sn_stamp agy --agy-cli agy
+  sn_stamp codex --codex codex
+  sn_stamp cursor --cursor cursor-agent
 else
   echo "  CC Safety Net not found: install Pi packages (pi/settings.json lists npm:cc-safety-net) and re-run"
 fi
