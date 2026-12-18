@@ -1,6 +1,6 @@
 ---
 name: test-gap
-description: "Reviewer (GPT-6.3 Astra) finds changed code with no tests, worker (DeepSeek Flash Nitro) writes them. Tests only, no production edits. Only when I type /test-gap or $test-gap."
+description: "Reviewer (GPT-6.3 Astra) finds changed code with no tests, worker (DeepSeek Flash Nitro) writes them. Tests only, no production edits. Only when I type $test-gap (Codex has no /test-gap command; skills run with $test-gap)."
 ---
 Follow `~/.claude/commands/test-gap.md` exactly, reading `$ARGUMENTS` there as the text after `test-gap` in my message.
 

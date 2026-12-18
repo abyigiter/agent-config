@@ -1,6 +1,6 @@
 ---
 name: scout-and-plan
-description: "Scout gathers context, planner (GPT-6.3 Astra) writes the implementation plan. No implementation. Only when I type /scout-and-plan or $scout-and-plan."
+description: "Scout gathers context, planner (GPT-6.3 Astra) writes the implementation plan. No implementation. Only when I type $scout-and-plan (Codex has no /scout-and-plan command; skills run with $scout-and-plan)."
 ---
 Follow `~/.claude/commands/scout-and-plan.md` exactly, reading `$ARGUMENTS` there as the text after `scout-and-plan` in my message.
 

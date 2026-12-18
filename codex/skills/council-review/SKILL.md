@@ -1,6 +1,6 @@
 ---
 name: council-review
-description: "Three blind reviewers (GLM 5.4, GPT-6.3 Astra, Kimi K3.1 Pro) review a PR or diff in parallel panes; the main session merges, dedupes and ranks by agreement. Only when I type /council-review or $council-review."
+description: "Three blind reviewers (GLM 5.4, GPT-6.3 Astra, Kimi K3.1 Pro) review a PR or diff in parallel panes; the main session merges, dedupes and ranks by agreement. Only when I type $council-review (Codex has no /council-review command; skills run with $council-review)."
 ---
 Follow `~/.claude/commands/council-review.md` exactly, reading `$ARGUMENTS` there as the text after `council-review` in my message.
 
