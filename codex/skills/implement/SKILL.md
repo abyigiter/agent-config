@@ -1,6 +1,6 @@
 ---
 name: implement
-description: "Implement from Codex: scout (DeepSeek V4.1 Flash) gathers context, planner (GPT-6.3 Astra) writes the plan, worker (DeepSeek Flash Nitro) implements, the main session runs the plan's checks, reviewer (GPT-6.3 Astra) reviews blind, worker fixes (max 2 rounds). `plan=<path>`, `council`, `verify`, `ship`, `resume`. Only when I type /implement or $implement."
+description: "Implement from Codex: scout (DeepSeek V4.1 Flash) gathers context, planner (GPT-6.3 Astra) writes the plan, worker (DeepSeek Flash Nitro) implements, the main session runs the plan's checks, reviewer (GPT-6.3 Astra) reviews blind, worker fixes (max 2 rounds). `plan=<path>`, `council`, `verify`, `ship`, `resume`. Only when I type $implement (Codex has no /implement command; skills run with $implement)."
 ---
 Follow `~/.claude/commands/implement.md` exactly, reading `$ARGUMENTS` there as the text after `implement` in my message.
 

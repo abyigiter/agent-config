@@ -1,6 +1,6 @@
 ---
 name: debug
-description: "Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (DeepSeek Flash Nitro) confirms the cause, proves it with a failing test, then fixes it. `ship`: commit, push, PR; `resume`. Only when I type /debug or $debug."
+description: "Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (DeepSeek Flash Nitro) confirms the cause, proves it with a failing test, then fixes it. `ship`: commit, push, PR; `resume`. Only when I type $debug (Codex has no /debug command; skills run with $debug)."
 ---
 Follow `~/.claude/commands/debug.md` exactly, reading `$ARGUMENTS` there as the text after `debug` in my message.
 

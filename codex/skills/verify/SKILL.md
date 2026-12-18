@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Verifier (DeepSeek Flash Nitro) starts the app if needed and checks the change in the real browser with ego-browser; screenshots plus pass/fail per check. Read-only. Only when I type /verify or $verify."
+description: "Verifier (DeepSeek Flash Nitro) starts the app if needed and checks the change in the real browser with ego-browser; screenshots plus pass/fail per check. Read-only. Only when I type $verify (Codex has no /verify command; skills run with $verify)."
 ---
 Follow `~/.claude/commands/verify.md` exactly, reading `$ARGUMENTS` there as the text after `verify` in my message.
 

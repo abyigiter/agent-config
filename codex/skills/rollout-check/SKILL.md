@@ -1,6 +1,6 @@
 ---
 name: rollout-check
-description: "Read-only check of devops/ArgoCD manifest changes across dev and stg for drift, missing config, and rollout risk. Only when I type /rollout-check or $rollout-check."
+description: "Read-only check of devops/ArgoCD manifest changes across dev and stg for drift, missing config, and rollout risk. Only when I type $rollout-check (Codex has no /rollout-check command; skills run with $rollout-check)."
 ---
 Follow `~/.claude/commands/rollout-check.md` exactly, reading `$ARGUMENTS` there as the text after `rollout-check` in my message.
 

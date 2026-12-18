@@ -1,6 +1,6 @@
 ---
 name: fix-pr-reviews
-description: "Address every review comment on your PR. Scout collects, planner triages, worker (DeepSeek Flash Nitro) fixes, main session approves, then commit, push, reply and resolve. Only when I type /fix-pr-reviews or $fix-pr-reviews."
+description: "Address every review comment on your PR. Scout collects, planner triages, worker (DeepSeek Flash Nitro) fixes, main session approves, then commit, push, reply and resolve. Only when I type $fix-pr-reviews (Codex has no /fix-pr-reviews command; skills run with $fix-pr-reviews)."
 ---
 Follow `~/.claude/commands/fix-pr-reviews.md` exactly, reading `$ARGUMENTS` there as the text after `fix-pr-reviews` in my message.
 

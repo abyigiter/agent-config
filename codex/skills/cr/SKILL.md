@@ -1,6 +1,6 @@
 ---
 name: cr
-description: "Code review from Codex: reviewer (GPT-6.3 Astra, then Gemini 4 Neon via agy, Cursor, DeepSeek V4 Pro) reviews the PR, the main session posts ONE review with inline comments. Args: [level] <PR>, level low|medium|high|xhigh (default high). Only when I type /cr or $cr."
+description: "Code review from Codex: reviewer (GPT-6.3 Astra, then Gemini 4 Neon via agy, Cursor, DeepSeek V4 Pro) reviews the PR, the main session posts ONE review with inline comments. Args: [level] <PR>, level low|medium|high|xhigh (default high). Only when I type $cr (Codex has no /cr command; skills run with $cr)."
 ---
 Follow `~/.pi/agent/prompts/cr.md` exactly, reading `$@` there as the text after `cr` in my message. That file is self-contained: no Claude roles.
 
