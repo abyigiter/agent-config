@@ -47,6 +47,7 @@ Full rules: `~/.claude/SOUL.md`. Short form for harnesses that do not load it: f
 ## Frontend
 
 - Prefer existing design-system components and app patterns. Build the usable screen or tool, not landing pages.
+- Any check that looks at a web page (the running app, a dashboard, a logged-in site, a link I paste, a page a tool can't read): go straight to `ego-browser`. Run `ego-browser skill` first and follow it. Not WebFetch, curl, Playwright, agent-browser, the Chrome extension, the built-in browser or computer use. Exceptions: anything an existing MCP server or CLI already covers (Slack, Glean, Figma, Atlassian, Sentry, `gh` for GitHub and the rest): use that first, browser-automation MCPs aside, and a role with no browser (scout, planner, reviewer) that writes what to check in its report instead.
 - Non-trivial UI changes: behavior is verified in a browser with `ego-browser` (`/verify` in a workflow), not by typecheck. `/implement` runs it on its own for UI diffs (`noverify` skips it); elsewhere run it when I ask, otherwise end with `UI changed: run /verify <what to check>`.
 
 ## Verification
