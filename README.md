@@ -185,7 +185,8 @@ Flags:
 - `resume`: continue the newest unfinished run of the same task from its last finished step. Without it, an unfinished run is only mentioned.
 - `ship`: after an OK verdict and passing checks, branch if on the default branch, commit, push the feature branch and open a PR from the closing report. Never the default branch, never merges. Without it nothing is committed.
 - `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
-- `verify`: after review, runs `/verify` with the plan's acceptance criteria; failures go back to the worker once. Without it, a UI diff ends with a `/verify` hint.
+- UI diffs (`*.tsx`, `*.css`, `webapps/` ...): after review, `/verify` runs with the plan's acceptance criteria; failures go back to the worker once. `noverify` skips it and ends with a `/verify` hint.
+- Self-healing: the plan's Checks are prechecked (`agent-state precheck`: program on PATH, `make -n` accepts the dir and target) before the worker starts; a Nitro 429 retries once on plain DeepSeek Flash; the same BLOCK twice re-plans once (Astra) instead of another fix round; BLOCK reviews' `learned` lines go to `memory.md`.
 
 Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; escalation tiers are in the ladder above. Planner in Pi: GPT-6.3 Astra on Codex through `bin/role-agent`, then Gemini 4 Neon (agy, then Cursor), then Kimi K3.1 Pro on OpenRouter; in Claude Code the session picks Fable for high-level architecture work and Opus for everything else. Reviewer in Pi: the Gemini 4 Neon chain without Astra, ending at DeepSeek V4 Pro; in Claude Code Sonnet 5.5 medium, or Opus 5.5 medium when the diff is high risk (auth or security, money, migrations or schema, contract or API changes, concurrency, cross-service, data loss, over 400 changed lines).
 
@@ -335,8 +336,10 @@ Commands and rules: [`.claude/workflow-panes.md`](.claude/workflow-panes.md). Ro
 | `scout` | DeepSeek V4.1 Flash (via `pi`) | same | no |
 | `planner` | GPT-6.3 Astra high via `role-agent` (then Gemini 4 Neon, then Kimi K3.1 Pro); Fable 5.2 only when asked | GPT-6.3 Astra high on Codex, then Gemini 4 Neon (agy, then Cursor), then Kimi K3.1 Pro | no |
 | `worker` | DeepSeek V4.1 Flash Nitro, high thinking (via `pi`). Runs only targeted tests for what it changed; CI runs the rest. | same | yes |
-| `worker-sonnet`, `worker-opus` | Escalation tiers 2 and 3: Sonnet, Opus | not used | yes |
-| `worker-glm`, `worker-pro` | not used | Escalation tiers 2 and 3: GLM 5.4, DeepSeek V4 Pro (via `pi`) | yes |
+| `worker-flash` | DeepSeek V4.1 Flash without `:nitro`: one retry when the Nitro providers return 429 `fleet_capacity_exhausted` | same | yes |
+| `worker-gemini` | Escalation tier 2: Gemini 4 Neon via agy (`role-agent worker`, edits; then Cursor, then DeepSeek V4 Pro) | same | yes |
+| `worker-sonnet`, `worker-opus` | Escalation tiers 3 and 4: Sonnet, Opus | not used | yes |
+| `worker-pro` | not used | Escalation tier 3: DeepSeek V4 Pro (via `pi`) | yes |
 | `reviewer` | GPT-6.3 Astra via `role-agent` (Codex, read-only), high level for high-risk diffs (risk list in [`workflow-panes.md`](.claude/workflow-panes.md)), else medium; then Gemini 4 Neon, then DeepSeek V4 Pro | Gemini 4 Neon high: agy, then Cursor, then DeepSeek V4 Pro | no |
 | `verifier` | DeepSeek V4.1 Flash Nitro (via `pi`) + ego-browser | same | no |
 | council members | Opus/Fable, GPT-6.3 Astra, Kimi K3.1 Pro | planners: GPT-6.3 Astra, Gemini 4 Neon, Kimi K3.1 Pro; reviewers: GLM 5.4, GPT-6.3 Astra, Kimi K3.1 Pro | no |

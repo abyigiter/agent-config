@@ -23,6 +23,9 @@
 #   agent-state set <dir> key=value ...    update state.md
 #   agent-state get <dir> <key>            print a state.md value
 #   agent-state check <dir> -- <cmd...>    run cmd, append it, its output tail and exit code to <dir>/checks.txt, exit with its code
+#   agent-state precheck <dir> -- <cmd...> check a planned check without running it: the program is on PATH and, for
+#                                          make, `make -n` accepts the directory and target; appends the result to
+#                                          <dir>/precheck.txt, exits 0 (ok) or 1 (broken, with the reason)
 set -euo pipefail
 setopt extended_glob
 
@@ -226,6 +229,25 @@ check_cmd() {
   return "$rc"
 }
 
+precheck_cmd() {
+  local d="${1:-}" why="" out
+  valid_dir "$d"; shift
+  [[ "${1:-}" == -- ]] && shift
+  (( $# )) || usage
+  if ! command -v "$1" >/dev/null 2>&1; then
+    why="$1: not on PATH"
+  elif [[ "${1:t}" == make ]]; then
+    # -n prints the recipe without running it: catches a missing -C dir, Makefile or target.
+    local -a lines
+    out="$("$@" -n 2>&1 >/dev/null)" || { lines=("${(@f)out}"); why="${lines[-1]:-make -n failed}"; }
+  fi
+  if [[ -n "$why" ]]; then
+    print -r -- "broken $*: $why" | tee -a "$d/precheck.txt"
+    return 1
+  fi
+  print -r -- "ok     $*" | tee -a "$d/precheck.txt"
+}
+
 cmd="${1:-}"; (( $# )) && shift
 case "$cmd" in
   key) repo_key ;;
@@ -239,5 +261,6 @@ case "$cmd" in
   get) (( $# == 2 )) || usage; get "$@" ;;
   set) (( $# >= 2 )) || usage; set_state "$@" ;;
   check) check_cmd "$@" ;;
+  precheck) precheck_cmd "$@" ;;
   *) usage ;;
 esac

@@ -47,7 +47,7 @@ Full rules: `~/.claude/SOUL.md`. Short form for harnesses that do not load it: f
 ## Frontend
 
 - Prefer existing design-system components and app patterns. Build the usable screen or tool, not landing pages.
-- Non-trivial UI changes: behavior is verified in a browser with `ego-browser` (`/verify` in a workflow), not by typecheck. Run it when I ask; otherwise end with `UI changed: run /verify <what to check>`.
+- Non-trivial UI changes: behavior is verified in a browser with `ego-browser` (`/verify` in a workflow), not by typecheck. `/implement` runs it on its own for UI diffs (`noverify` skips it); elsewhere run it when I ask, otherwise end with `UI changed: run /verify <what to check>`.
 
 ## Verification
 
