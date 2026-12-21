@@ -2,7 +2,7 @@
 description: Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (DeepSeek Flash Nitro via Pi) confirms the cause, proves it with a failing regression test, then fixes it; the main session reruns the test. `ship`: commit, push, PR. `resume`: continue an unfinished run.
 argument-hint: <error or symptom> [ship] [resume]
 ---
-Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow it for every role (panes in Herdr, fallback otherwise), including Run state, Closing report, Failure handling and Ship. Workflow name: `debug`. Planner model: `opus`.
+Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow it for every role (panes in Herdr, fallback otherwise), including Run state, Closing report, Failure handling and Ship. Workflow name: `debug`. Planner: GPT-6.3 Astra via `role-agent planner`.
 
 0. Run state: find or resume, then create the run dir and get the memory path (panes file).
 1. Run `scout` to trace the code path behind: $ARGUMENTS. Include the error text, call chain, recent `git log` on those files, and related tests.

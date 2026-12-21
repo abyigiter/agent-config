@@ -62,6 +62,15 @@ Full rules: `~/.claude/SOUL.md`. Short form for harnesses that do not load it: f
 - Repo memory lives outside the repo: `agent-state memory` prints this repo's `memory.md`. Read it before non-trivial work. Never write notes, state or memory into a repo.
 - Don't run destructive commands (`rm`, `git reset`, force-push, mass rewrites) without explicit approval.
 
+## Cost
+
+Every turn re-sends the whole conversation, so context size is the bill. Keep it small.
+- Read only what the task needs: grep first, then the line range. Do not re-read a file already in context.
+- Cap long command output (`| tail -n 80`, `| head`, `--quiet`). Never dump a whole log or lockfile.
+- No subagent, pane or workflow for a lookup a few tool calls answer.
+- Never pick Fable or `max`/`xhigh` effort unless I ask. Default model and effort are the right ones.
+- When a task is done and the next one is unrelated, end with `Next: /clear`.
+
 ## Skills
 
 - Prefer project-local skills over global ones. Canonical dir: `~/.agents/skills/`. Load only the skill matching the task.
