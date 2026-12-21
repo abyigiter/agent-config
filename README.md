@@ -193,7 +193,7 @@ Flags:
 - UI diffs (`*.tsx`, `*.css`, `webapps/` ...): after review, `/verify` runs with the plan's acceptance criteria; failures go back to the worker once. `noverify` skips it and ends with a `/verify` hint.
 - Self-healing: the plan's Checks are prechecked (`agent-state precheck`: program on PATH, `make -n` accepts the dir and target) before the worker starts; a Nitro 429 retries once on plain DeepSeek Flash; the same BLOCK twice re-plans once (Astra) instead of another fix round; BLOCK reviews' `learned` lines go to `memory.md`.
 
-Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; escalation tiers are in the ladder above. Planner in Pi: GPT-6.3 Astra on Codex through `bin/role-agent`, then Gemini 4 Neon (agy, then Cursor), then Kimi K3.1 Pro on OpenRouter; in Claude Code the session picks Fable for high-level architecture work and Opus for everything else. Reviewer in Pi: the Gemini 4 Neon chain without Astra, ending at DeepSeek V4 Pro; in Claude Code Sonnet 5.5 medium, or Opus 5.5 medium when the diff is high risk (auth or security, money, migrations or schema, contract or API changes, concurrency, cross-service, data loss, over 400 changed lines).
+Models: scout DeepSeek V4.1 Flash, worker DeepSeek V4.1 Flash Nitro (high thinking) on both platforms; escalation tiers are in the ladder above. Planner in Pi: GPT-6.3 Astra on Codex through `bin/role-agent`, then Gemini 4 Neon (agy, then Cursor), then Kimi K3.1 Pro on OpenRouter; in Claude Code the session picks Fable for high-level architecture work and Opus for everything else. Reviewer in Pi: the Gemini 4 Neon chain without Astra, ending at DeepSeek V4 Pro; in Claude Code Sonnet 5.6 medium, or Opus 5.6 medium when the diff is high risk (auth or security, money, migrations or schema, contract or API changes, concurrency, cross-service, data loss, over 400 changed lines).
 
 Sources: [Claude Code](.claude/commands/implement.md) · [Pi](pi/prompts/implement.md)
 
@@ -349,7 +349,7 @@ Commands and rules: [`.claude/workflow-panes.md`](.claude/workflow-panes.md). Ro
 | `verifier` | DeepSeek V4.1 Flash Nitro (via `pi`) + ego-browser | same | no |
 | council members | Opus/Fable, GPT-6.3 Astra, Kimi K3.1 Pro | planners: GPT-6.3 Astra, Gemini 4 Neon, Kimi K3.1 Pro; reviewers: GLM 5.4, GPT-6.3 Astra, Kimi K3.1 Pro | no |
 
-Outside Herdr, Claude Code runs the planner and reviewer as `role-agent ... -p` and the rest as `pi -p`; Pi runs every role as `pi -p`, one at a time. Called directly as Claude Code subagents (e.g. "use scout to ..."), `scout` is Haiku 5.5, `worker` and `reviewer` are Sonnet 5.5 and `planner` is Opus 5.5.
+Outside Herdr, Claude Code runs the planner and reviewer as `role-agent ... -p` and the rest as `pi -p`; Pi runs every role as `pi -p`, one at a time. Called directly as Claude Code subagents (e.g. "use scout to ..."), `scout` is Haiku 5.5, `worker` and `reviewer` are Sonnet 5.6 and `planner` is Opus 5.6.
 
 After `./install.sh`, run `/reload` in Pi (or start a new session).
 

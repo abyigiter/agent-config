@@ -41,12 +41,12 @@ const fixText = (pr, push) => `/fix-pr-reviews ${pr.url}${push ? "" : " nopush"}
 const HARNESSES = [
   { group: "Claude Code", items: [
     { key: "claude-council", label: "Council", note: "Opus + Astra + Kimi", launch: (pr) => ({ argv: ["claude"], task: `/council-review ${pr.url}` }) },
-    { key: "claude-opus", label: "Opus 5.5", note: "/code-review", effort: true,
-      launch: (pr, e) => ({ argv: ["claude", "--model", "claude-opus-5-5"], task: `/code-review ${e} ${pr.url}` }),
-      fix: (pr, push) => ({ argv: ["claude", "--model", "claude-opus-5-5"], task: fixText(pr, push) }), fixNote: "/fix-pr-reviews" },
-    { key: "claude-sonnet", label: "Sonnet 5.5", note: "/code-review", effort: true,
-      launch: (pr, e) => ({ argv: ["claude", "--model", "claude-sonnet-5-5"], task: `/code-review ${e} ${pr.url}` }),
-      fix: (pr, push) => ({ argv: ["claude", "--model", "claude-sonnet-5-5"], task: fixText(pr, push) }), fixNote: "/fix-pr-reviews" },
+    { key: "claude-opus", label: "Opus 5.6", note: "/code-review", effort: true,
+      launch: (pr, e) => ({ argv: ["claude", "--model", "claude-opus-5-6"], task: `/code-review ${e} ${pr.url}` }),
+      fix: (pr, push) => ({ argv: ["claude", "--model", "claude-opus-5-6"], task: fixText(pr, push) }), fixNote: "/fix-pr-reviews" },
+    { key: "claude-sonnet", label: "Sonnet 5.6", note: "/code-review", effort: true,
+      launch: (pr, e) => ({ argv: ["claude", "--model", "claude-sonnet-5-6"], task: `/code-review ${e} ${pr.url}` }),
+      fix: (pr, push) => ({ argv: ["claude", "--model", "claude-sonnet-5-6"], task: fixText(pr, push) }), fixNote: "/fix-pr-reviews" },
   ] },
   { group: "Pi", items: [
     { key: "pi-council", label: "Council", note: "GLM + Astra + Kimi", launch: (pr) => ({ argv: ["pi"], task: `/council-review ${pr.url}` }),
