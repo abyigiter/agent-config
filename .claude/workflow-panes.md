@@ -16,7 +16,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 
 Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, through `agent-state` (`bin/agent-state`). The key is owner-repo from `origin`, so clones and worktrees of a repo share it. Never write state, notes or memory into the repo.
 
-- Task: the arguments without flags (`plan=`, `council`, `verify`, `ship`, `push`, `resume`).
+- Task: the arguments without flags (`plan=`, `council`, `verify`, `noverify`, `ship`, `push`, `resume`).
 - Start: `agent-state find <workflow> "<task>"` prints the newest unfinished run of this task from the last 7 days. If it does and the arguments include `resume`, continue that run: read its `state.md` and files, skip every step up to `step`. Without `resume`, say one line (`Unfinished run <dir> at step <n>: add resume to continue`) and start a new run.
 - New run: `dir=$(agent-state run <workflow> "<task>")`. `<dir>` is that directory on Claude Code and Pi alike: role prompt and out files, `checks.txt` and the plan live there (no scratchpad, no `/tmp`, no `pi-` prefix). A workflow called from another (council, verify) uses the caller's `<dir>`. With `AGENT_STATE_RUN` set (`agent-run`), `agent-state run` prints that dir instead of creating one.
 - Worktree: a run that changes code (implement, debug, test-gap, fix-pr-reviews) works in its own worktree, never in a checkout another run or session is using, and never switches branches in a shared checkout. Once the branch name is known: `git fetch origin`, then `agent-state worktree <dir> <branch>`. It creates `<main checkout>/.worktree/<branch-slug>` from origin's default branch (or at the branch if it exists), reuses the worktree that already holds the branch, records `worktree=` and `branch=`, and prints the path. Work from that path; every role runs from it. Never reuse a worktree that holds another branch. Read-only workflows (cr, scout-and-plan, rollout-check) stay where they are and read PR files with `git show <sha>:<path>`. Old worktrees: `agent-state prune` lists the removable ones (clean, not in a running run, exact head merged); `agent-state prune --remove` only when I ask.
@@ -75,9 +75,10 @@ Codex (the `cr` and `implement` skills in `codex/skills/`) uses the Pi column to
 | scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214 --thinking high --tools read,grep,find,ls,bash --append-system-prompt ~/.agents/roles/scout.md` | same |
 | planner | `role-agent planner` (GPT-6.3 Astra high on Codex, read-only, final message is the report; then Gemini 4 Neon, then Kimi K3.1 Pro). Only when I ask for Fable: `claude --model fable --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt-file ~/.agents/roles/planner.md` | `role-agent planner` (GPT-6.3 Astra high; then Gemini 4 Neon, then Kimi K3.1 Pro) |
 | worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214:nitro --thinking high` | same |
-| worker-glm (tier 2, Pi) | not used | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` |
-| worker-sonnet (tier 2) | `claude --model sonnet --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
-| worker-opus (tier 3) | `claude --model opus --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
+| worker-flash (capacity retry) | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214 --thinking high` (no `:nitro`, so any provider can serve it) | same |
+| worker-gemini (tier 2) | `role-agent worker` (Gemini 4 Neon high on the Antigravity CLI, edits with permission prompts off and CC Safety Net on; then Gemini 4 Neon on the Cursor CLI, then DeepSeek V4 Pro in pi) | same |
+| worker-sonnet (tier 3) | `claude --model sonnet --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
+| worker-opus (tier 4) | `claude --model opus --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
 | worker-pro (tier 3, Pi) | not used | `pi --provider openrouter --model deepseek/deepseek-v4-pro-0813 --thinking high` |
 | reviewer | `env ROLE_AGENT_BACKEND="codex agy cursor pi" role-agent reviewer [--level low\|medium\|high\|xhigh]` (GPT-6.3 Astra, read-only sandbox, final message is the report; then Gemini 4 Neon, then DeepSeek V4 Pro) | `role-agent reviewer [--level low\|medium\|high\|xhigh]` (Gemini 4 Neon, default high; falls back to DeepSeek V4 Pro) |
 | cr | `claude --permission-mode auto` (runs `/cr` itself) | not used: Pi's `/cr` runs `reviewer` and posts the review itself |
@@ -97,7 +98,11 @@ Tests the worker writes follow the `lean-tests` skill (`~/.agents/skills/lean-te
 
 Put this rule in every worker task, word for word: `Run only the tests for the code you changed (narrowest package/file/test name) and the formatter on changed files. Do not run the full suite, repo-wide lint or type-check, or root make targets; CI does that. Report which checks you ran.`
 
-Every worker task also gets the Role result rule; the main session appends its `learned` field with `agent-state learn`.
+Every worker task also gets the Role result rule; the main session appends its `learned` field with `agent-state learn`. A reviewer's `learned` on a BLOCK is appended too: that is where most repo lessons come from.
+
+## Checks preflight
+
+The plan's Checks are commands the planner wrote without running them, and a wrong `-C` dir, a missing target or a tool not on PATH looks like a failing change later. Before the worker starts, run `agent-state precheck <dir> -- <cmd>` for each command in the plan's Checks section (it runs nothing: it checks the program is on PATH and, for make, that `make -n` accepts the dir and target; results in `<dir>/precheck.txt`). A broken one: fix the command in the plan file yourself when the fix is clear from the repo (the right dir, a target from the Makefile, `grep` for a missing `rg`) and log it in `decisions.md`; otherwise send the planner one line naming the broken commands. Never start the worker with a broken check.
 
 ## Closing report
 
@@ -116,17 +121,20 @@ End `/implement`, `/debug`, `/test-gap` and `/fix-pr-reviews` with this block, f
 - Empty diff after the worker: report "worker changed nothing" with its report, skip review, and ask me once whether to re-send with the missing detail or stop.
 - Flaky test: a check that fails, then passes on an unchanged rerun, is flaky. Keep both runs in `checks.txt`, list it under Unverified, do not "fix" it. A check that fails twice is real: the Escalation ladder.
 - Scout finds nothing relevant: say so; the planner works from the request alone and the plan lists what it could not confirm. Never invent files.
-- The same blocker twice (same exit 4 question, same BLOCK finding, same failing check): stop and tell me; no third attempt.
+- Provider capacity: a worker, scout or verifier pane that ends on an OpenRouter 429, `fleet_capacity_exhausted` or a provider timeout (exit 4 with that error on its screen, `hc read <t>`) is not a tier failure. Retry it once `--fresh` with the same command without `:nitro` (role `<role>-flash`; worker: the `worker-flash` row) and use that command for the rest of the run. Still failing: the worker goes to the next tier; a scout or verifier is a tooling failure.
+- Replan: the same BLOCK finding or the same `not met` criterion in two reviews in a row means the plan is wrong, not the code. Run `planner` again (`--fresh`, role `planner-r2`) with the plan path, both review out files and `checks.txt`: "Revise the plan for what the reviews block on; keep what is already met. Write the full revised plan with Acceptance Criteria and Checks." Preflight its Checks, record `plan=<new path> replan=1`, send it to the current worker tier, then checks and review again. One replan per run.
+- The same blocker after the replan, or the same exit 4 question or failing check twice: stop and ask me one concrete question (the blocker, what each attempt tried, your recommended answer); `status=blocked`. No further attempt.
 
 ## Escalation ladder (worker)
 
-Trigger: the worker's result is `blocked` or `error`, the checks fail twice, or the review still BLOCKs after the fix round in the same pane. Then the next tier gets the task automatically, `--fresh`, in the same run dir: the plan path, `<dir>/checks.txt`, the last worker report and review out files, and "The previous worker's changes are in the working tree; fix what failed or the review found, keep what is right." plus the checks and Role result rules. Then rerun the checks and the review.
+Trigger: the worker's result is `blocked` or `error` (not a capacity error: Failure handling), the checks fail twice, or the review still BLOCKs on a new finding after the fix round in the same pane (the same finding again: Replan). Then the next tier gets the task automatically, `--fresh`, in the same run dir: the plan path, `<dir>/checks.txt`, the last worker report and review out files, and "The previous worker's changes are in the working tree; fix what failed or the review found, keep what is right." plus the checks and Role result rules. Then rerun the checks and the review.
 
 | Tier | Claude Code | Pi and Antigravity |
 |---|---|---|
 | 1 | `worker` (DeepSeek V4.1 Flash Nitro) | `worker` |
-| 2 | `worker-sonnet` (Sonnet) | `worker-glm` (GLM 5.4) |
-| 3 | `worker-opus` (Opus) | `worker-pro` (DeepSeek V4 Pro) |
+| 2 | `worker-gemini` (Gemini 4 Neon via agy) | `worker-gemini` (Gemini 4 Neon via agy) |
+| 3 | `worker-sonnet` (Sonnet) | `worker-pro` (DeepSeek V4 Pro) |
+| 4 | `worker-opus` (Opus) | none |
 
 One attempt per tier; record it with `agent-state set <dir> tier=<n>` before calling it. The top tier failing too: stop and report (Closing report, `status=blocked`); never a second attempt on a tier.
 

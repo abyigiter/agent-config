@@ -1,10 +1,13 @@
 #!/usr/bin/env zsh
-# Run a read-only role (planner, reviewer) for Pi flows, first backend with quota wins:
+# Run a role, first backend with quota wins. planner and reviewer are read-only; worker edits (the Gemini
+# worker tier of the Escalation ladder):
 #   codex  GPT-6.3 Astra (Codex CLI)            planner only; skipped when it fails (no probe)
 #   agy    Gemini 4 Neon (Antigravity CLI)      skipped when `agy usage` shows a Gemini limit at 0%
 #   cursor Gemini 4 Neon (Cursor CLI)           skipped when a tiny probe request fails
 #   pi     OpenRouter: planner Kimi K3.1 Pro, reviewer DeepSeek V4 Pro
-# Chains: planner codex agy cursor pi; reviewer agy cursor pi.
+# Chains: planner codex agy cursor pi; reviewer and worker agy cursor pi (worker's pi model: DeepSeek V4 Pro).
+# worker on agy skips permission prompts (CC Safety Net still blocks destructive commands) instead of the
+# read-only allow list; on pi it also gets edit.
 #   role-agent <role> [--level low|medium|high|xhigh] [--name <n>] [-- <task>]   interactive pane (hc-agent)
 #   role-agent <role> [--level ...] -p <task>                                    one shot; on failure tries the next backend
 # ROLE_AGENT_BACKEND="<b> [<b>...]" sets the chain; one backend is forced, without the quota check.
@@ -36,6 +39,8 @@ case "$role" in
   planner) or_model=moonshotai/kimi-k3.1-pro chain=(codex agy cursor pi) ;;
   *) or_model=deepseek/deepseek-v4-pro-0813 chain=(agy cursor pi) ;;
 esac
+writes=0 tools=read,grep,find,ls,bash,write
+[[ "$role" == worker ]] && writes=1 tools=read,grep,find,ls,bash,edit,write
 or_model="${ROLE_AGENT_OR_MODEL:-$or_model}"
 [[ -n "${ROLE_AGENT_BACKEND:-}" ]] && chain=(${=ROLE_AGENT_BACKEND})
 
@@ -101,6 +106,7 @@ run() {  # run <backend>: exec in pane mode (codex returns, to allow fallback), 
     agy)
       command -v agent-trust >/dev/null && agent-trust  # agy asks to trust every new folder
       local a=(agy --model "gemini-4-neon-$level" --settings "$agy_settings") ap="$prompt"
+      (( writes )) && a=(agy --model "gemini-4-neon-$level" --dangerously-skip-permissions)
       # In a worktree, .git points outside the workspace and agy's terminal sandbox: sandboxed git fails
       # ("not a git repository"), and agy may then ask to read .git. Per-run settings cannot turn the sandbox off.
       local gd cd
@@ -116,7 +122,7 @@ This folder is a git worktree: its .git points to $gd, outside your terminal san
       [[ "$mode" == p ]] && { "${c[@]}" -p "$prompt" </dev/null; return; }
       exec "${c[@]}" "$prompt" ;;
     pi)
-      local p=(pi --provider openrouter --model "$or_model" --thinking "$level" --tools read,grep,find,ls,bash,write --append-system-prompt "$system")
+      local p=(pi --provider openrouter --model "$or_model" --thinking "$level" --tools "$tools" --append-system-prompt "$system")
       [[ "$mode" == p ]] && { "${p[@]}" -p "$task" </dev/null; return; }
       exec "${p[@]}" --name "$name" -- "$task" ;;
     *) print -u2 "role-agent: unknown backend $b (codex|agy|cursor|pi)"; return 2 ;;
