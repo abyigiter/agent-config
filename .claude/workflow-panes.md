@@ -16,7 +16,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 
 Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, through `agent-state` (`bin/agent-state`). The key is owner-repo from `origin`, so clones and worktrees of a repo share it. Never write state, notes or memory into the repo.
 
-- Task: the arguments without flags (`plan=`, `council`, `verify`, `noverify`, `ship`, `push`, `resume`).
+- Task: the arguments without flags (`plan=`, `lane=`, `council`, `verify`, `noverify`, `ship`, `push`, `resume`).
 - Start: `agent-state find <workflow> "<task>"` prints the newest unfinished run of this task from the last 7 days. If it does and the arguments include `resume`, continue that run: read its `state.md` and files, skip every step up to `step`. Without `resume`, say one line (`Unfinished run <dir> at step <n>: add resume to continue`) and start a new run.
 - New run: `dir=$(agent-state run <workflow> "<task>")`. `<dir>` is that directory on Claude Code and Pi alike: role prompt and out files, `checks.txt` and the plan live there (no scratchpad, no `/tmp`, no `pi-` prefix). A workflow called from another (council, verify) uses the caller's `<dir>`. With `AGENT_STATE_RUN` set (`agent-run`), `agent-state run` prints that dir instead of creating one.
 - Worktree: a run that changes code (implement, debug, test-gap, fix-pr-reviews) works in its own worktree, never in a checkout another run or session is using, and never switches branches in a shared checkout. Once the branch name is known: `git fetch origin`, then `agent-state worktree <dir> <branch>`. It creates `<main checkout>/.worktree/<branch-slug>` from origin's default branch (or at the branch if it exists), reuses the worktree that already holds the branch, records `worktree=` and `branch=`, and prints the path. Work from that path; every role runs from it. Never reuse a worktree that holds another branch. Read-only workflows (cr, scout-and-plan, rollout-check) stay where they are and read PR files with `git show <sha>:<path>`. Old worktrees: `agent-state prune` lists the removable ones (clean, not in a running run, exact head merged); `agent-state prune --remove` only when I ask.
@@ -125,9 +125,19 @@ End `/implement`, `/debug`, `/test-gap` and `/fix-pr-reviews` with this block, f
 - Replan: the same BLOCK finding or the same `not met` criterion in two reviews in a row means the plan is wrong, not the code. Run `planner` again (`--fresh`, role `planner-r2`) with the plan path, both review out files and `checks.txt`: "Revise the plan for what the reviews block on; keep what is already met. Write the full revised plan with Acceptance Criteria and Checks." Preflight its Checks, record `plan=<new path> replan=1`, send it to the current worker tier, then checks and review again. One replan per run.
 - The same blocker after the replan, or the same exit 4 question or failing check twice: stop and ask me one concrete question (the blocker, what each attempt tried, your recommended answer); `status=blocked`. No further attempt.
 
+## Lanes (Claude Code)
+
+The main Claude Code session (Opus) orchestrates and stays in charge of every run: it reads every report, runs the checks and decides. A lane sets only where the work goes first. Pick one per task, once the plan (or the planner's ranked causes, or the gap list) shows which files change, and print one line before the first worker call: `Lane: <lane> - <reason>`. Record it with `agent-state set <dir> lane=<lane> tier=<start tier>`. First match wins:
+
+1. `claude`: the change is high risk by the Reviewer risk list above (auth or security, payments or money, migrations or schema, contract or API changes, concurrency, cross-service or cross-repo, data loss), or the plan changes more than 400 lines. Start at tier 3 (`worker-sonnet`).
+2. `agy`: most changed files are UI (`*.tsx`, `*.jsx`, `*.vue`, `*.css`, `*.scss`, `*.html`, templates, `webapps/`). Start at tier 2 (`worker-gemini`, Gemini 4 Neon via agy).
+3. `pi`: everything else. Start at tier 1 (`worker`, DeepSeek via Pi).
+
+The `inline` lane is the Default flow's `Route: inline` (AGENTS.md): no workflow, the main session edits. GPT-6.3 Astra is never a worker lane: it plans and reviews, so the reviewer stays a different model from the worker. A lane changes no other role: scout, planner, reviewer, verifier and councils keep their rows above. `lane=<lane>` in my arguments overrides the pick (say so in the Lane line). Escalation starts from the lane's tier and only goes up; on `resume`, keep the recorded lane and `tier`.
+
 ## Escalation ladder (worker)
 
-Trigger: the worker's result is `blocked` or `error` (not a capacity error: Failure handling), the checks fail twice, or the review still BLOCKs on a new finding after the fix round in the same pane (the same finding again: Replan). Then the next tier gets the task automatically, `--fresh`, in the same run dir: the plan path, `<dir>/checks.txt`, the last worker report and review out files, and "The previous worker's changes are in the working tree; fix what failed or the review found, keep what is right." plus the checks and Role result rules. Then rerun the checks and the review.
+Trigger: the worker's result is `blocked` or `error` (not a capacity error: Failure handling), the checks fail twice, or the review still BLOCKs on a new finding after the fix round in the same pane (the same finding again: Replan). Then the next tier above the current one (the run starts at its lane's tier, Lanes above) gets the task automatically, `--fresh`, in the same run dir: the plan path, `<dir>/checks.txt`, the last worker report and review out files, and "The previous worker's changes are in the working tree; fix what failed or the review found, keep what is right." plus the checks and Role result rules. Then rerun the checks and the review.
 
 | Tier | Claude Code | Pi and Antigravity |
 |---|---|---|

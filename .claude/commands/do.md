@@ -1,6 +1,6 @@
 ---
 description: "Routes a task to /debug, /implement, /test-gap, /scout-and-plan or /rollout-check, prints `Route: <workflow> - <reason>`, then runs it with the same arguments (`plan=`, `ship`, `resume` and the rest pass through)."
-argument-hint: <task> [plan=<path>] [ship] [resume]
+argument-hint: <task> [plan=<path>] [lane=pi|agy|claude] [ship] [resume]
 ---
 Pick one workflow for "$ARGUMENTS", first match wins:
 
