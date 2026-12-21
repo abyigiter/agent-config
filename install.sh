@@ -35,6 +35,7 @@ ln -sfn "$repo_dir/bin/pr-worktree" "$HOME/.local/bin/pr-worktree"
 ln -sfn "$repo_dir/bin/sessions-index" "$HOME/.local/bin/sessions-index"
 ln -sfn "$repo_dir/bin/skill-inject" "$HOME/.local/bin/skill-inject"
 ln -sfn "$repo_dir/bin/trim-test-output" "$HOME/.local/bin/trim-test-output"
+ln -sfn "$repo_dir/bin/route-hint" "$HOME/.local/bin/route-hint"
 # Herdr mods (review-queue, ai-spend, sessions): copied, not linked, because Herdr skips symlinked mod folders.
 # Herdr hot-reloads them; rerun install.sh after editing one here.
 if [[ -d "$HOME/.config/herdr-app/mods" ]]; then
@@ -223,6 +224,7 @@ want = [
     ("PreToolUse", "Read|Edit|Write|MultiEdit|Bash", "skill-inject --harness claude"),
     ("SessionStart", "compact", "skill-inject --reset"),
     ("PreToolUse", "Bash", "trim-test-output"),
+    ("UserPromptSubmit", "", "route-hint"),
 ]
 changed = False
 if "autoCompactWindow" not in d:

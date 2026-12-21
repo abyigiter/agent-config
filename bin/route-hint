@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Claude Code UserPromptSubmit hook: make the factory the default flow.
+
+In Herdr (HC_TERMINAL_ID set, not inside an agent pane), a plain-words prompt that asks for code work
+(fix, implement, add, debug, PR comments...) gets one line of context telling the session to route it
+like /do, so its roles run in panes instead of the session doing everything inline. Slash commands,
+short replies ("push", "merged") and questions ("why", "how") get nothing. ROUTE_HINT=0 turns it off.
+"""
+import json
+import os
+import re
+import sys
+
+WORK = re.compile(
+    r"\b(fix|implement|add|build|create|refactor|debug|change|update|remove|delete|rename|migrate|"
+    r"port|wire|support|write (a |the )?tests?|bug|broken|fail(s|ing|ed)?|error|crash|regression|"
+    r"review comments?|pr comments?)\b",
+    re.I,
+)
+SKIP_START = re.compile(r"^\s*([/$!#]|(what|why|how|where|which|who|explain|show|list|open pr|push|merged?|commit)\b)", re.I)
+
+HINT = (
+    "Factory default (AGENTS.md, Default flow): this reads as code work. Route it as if I typed "
+    "`/do <my words>`: pick the workflow and run its roles in panes per ~/.claude/workflow-panes.md. "
+    "Inline only for a question or lookup, a few-line change in one file, or tooling we are iterating "
+    "on in this session; then say `Route: inline - <reason>` in one line."
+)
+
+
+def main() -> None:
+    if os.environ.get("ROUTE_HINT") == "0" or not os.environ.get("HC_TERMINAL_ID") or os.environ.get("HC_AGENT_ROLE"):
+        return
+    try:
+        prompt = json.load(sys.stdin).get("prompt", "")
+    except (ValueError, AttributeError):
+        return
+    if len(prompt) < 15 or SKIP_START.match(prompt) or not WORK.search(prompt):
+        return
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": HINT}}))
+
+
+if __name__ == "__main__":
+    main()
