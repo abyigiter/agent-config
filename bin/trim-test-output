@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Claude Code PreToolUse hook (Bash): keep only the last 80 lines of a test run's output.
+
+A test command that runs alone (no pipe, chain or redirect) is rewritten to
+`set -o pipefail; <cmd> 2>&1 | tail -n 80`, so a failing run still exits non-zero and the
+failures (printed last) stay in view, while a 3,000-line passing log never enters the context.
+Anything else passes through unchanged. Set TRIM_TEST_OUTPUT=0 to turn it off.
+"""
+import json, os, re, sys
+
+TEST = re.compile(
+    r"^(go test|gotestsum|make (test|check|unit|integration)[\w-]*|pnpm( --filter \S+)? (test|vitest)|npx vitest|vitest|"
+    r"npm (run )?test|yarn test|pytest|python3? -m pytest|cargo test|bun test)\b"
+)
+UNSAFE = re.compile(r"[|;&<>`$()\n]")
+
+def main():
+    if os.environ.get("TRIM_TEST_OUTPUT") == "0":
+        return
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return
+    ti = data.get("tool_input") or {}
+    cmd = (ti.get("command") or "").strip()
+    if not TEST.match(cmd) or UNSAFE.search(cmd) or ti.get("run_in_background"):
+        return
+    new = dict(ti, command=f"set -o pipefail; {cmd} 2>&1 | tail -n 80")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}))
+
+main()

@@ -60,7 +60,7 @@ Every role ends its report with a fenced `json` block. Put this in every role ta
 
 State each pick and why in one line before calling the role.
 
-- Planner: `fable` for high-level architecture work (a new service, a cross-service or cross-repo design, a data-model or contract redesign); `opus` for everything else.
+- Planner: GPT-6.3 Astra via `role-agent planner` (no Claude pick; then Gemini 4 Neon, then Kimi K3.1 Pro). Level `high`. Fable only when I ask for it.
 - Reviewer: GPT-6.3 Astra through `role-agent` (no Claude pick). Level `high` when the diff is high risk, `medium` otherwise. High risk = auth or security, payments or money, migrations or schema, contract or API changes, concurrency, cross-service or cross-repo, data loss, or a large diff (over 400 changed lines). Re-reviews keep the level. `/council-review` keeps its own seats (Opus at `high`, Astra, Kimi).
 - Pi: no pick. `role-agent` chooses the backend; the effort becomes `--level`.
 
@@ -73,7 +73,7 @@ Codex (the `cr` and `implement` skills in `codex/skills/`) uses the Pi column to
 | Role | Claude Code | Pi |
 |---|---|---|
 | scout | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214 --thinking high --tools read,grep,find,ls,bash --append-system-prompt ~/.agents/roles/scout.md` | same |
-| planner | `claude --model <fable\|opus> --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt-file ~/.agents/roles/planner.md` | `role-agent planner` (GPT-6.3 Astra high; then Gemini 4 Neon, then Kimi K3.1 Pro) |
+| planner | `role-agent planner` (GPT-6.3 Astra high on Codex, read-only, final message is the report; then Gemini 4 Neon, then Kimi K3.1 Pro). Only when I ask for Fable: `claude --model fable --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt-file ~/.agents/roles/planner.md` | `role-agent planner` (GPT-6.3 Astra high; then Gemini 4 Neon, then Kimi K3.1 Pro) |
 | worker | `pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214:nitro --thinking high` | same |
 | worker-glm (tier 2, Pi) | not used | `pi --provider openrouter --model z-ai/glm-5.4 --thinking high` |
 | worker-sonnet (tier 2) | `claude --model sonnet --permission-mode auto --append-system-prompt-file ~/.agents/roles/worker.md` | not used |
@@ -147,7 +147,7 @@ A council runs 3 members of one role (`planner` or `reviewer`) on different mode
 
 | Member | Claude Code | Pi |
 |---|---|---|
-| 1 | `opus`: the Claude command for the role above (planner: `--model fable`; reviewer: `--model opus --effort high`) | reviewer: `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt ~/.agents/roles/<role>.md`. planner: `astra`: `env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 role-agent planner` |
+| 1 | `opus`: planner `claude --model fable --permission-mode auto --tools Read,Grep,Glob,Write --append-system-prompt-file ~/.agents/roles/planner.md`; reviewer `claude --model opus --effort high --permission-mode auto --tools Read,Grep,Glob,Bash,Write --append-system-prompt-file ~/.agents/roles/reviewer.md` | reviewer: `glm`: `pi --provider openrouter --model z-ai/glm-5.4 --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt ~/.agents/roles/<role>.md`. planner: `astra`: `env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 role-agent planner` |
 | 2 | `astra`: `env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 role-agent <role>` | reviewer: `astra`: same. planner: `neon`: `env ROLE_AGENT_BACKEND="agy cursor pi" ROLE_AGENT_OR_MODEL=z-ai/glm-5.4 role-agent planner` |
 | 3 | `kimi`: `pi --provider openrouter --model moonshotai/kimi-k3.1-pro --thinking high --tools read,grep,find,ls,bash,write --append-system-prompt ~/.agents/roles/<role>.md` | same |
 
@@ -163,5 +163,5 @@ Merge (you, the main session): dedupe, mark each point with how many members rai
 
 Roles run one at a time in the foreground, each a fresh process with a fresh context:
 
-- Claude Code: planner through the Agent tool, passing `model`; reviewer as `role-agent reviewer ... -p "<task>"` with the backend env of its command above; scout, worker and verifier as their command above with `-p "<task>"` appended; cr through the Skill tool, as `/cr` describes.
+- Claude Code: planner as `role-agent planner -p "<task>"`; reviewer as `role-agent reviewer ... -p "<task>"` with the backend env of its command above; scout, worker and verifier as their command above with `-p "<task>"` appended; cr through the Skill tool, as `/cr` describes.
 - Pi and Antigravity: every role as its Pi command above with `-p "<task>"` appended. There is no subagent extension; this is the only fallback.

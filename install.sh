@@ -34,6 +34,7 @@ ln -sfn "$repo_dir/bin/agent-trust" "$HOME/.local/bin/agent-trust"
 ln -sfn "$repo_dir/bin/pr-worktree" "$HOME/.local/bin/pr-worktree"
 ln -sfn "$repo_dir/bin/sessions-index" "$HOME/.local/bin/sessions-index"
 ln -sfn "$repo_dir/bin/skill-inject" "$HOME/.local/bin/skill-inject"
+ln -sfn "$repo_dir/bin/trim-test-output" "$HOME/.local/bin/trim-test-output"
 # Herdr mods (review-queue, ai-spend, sessions): copied, not linked, because Herdr skips symlinked mod folders.
 # Herdr hot-reloads them; rerun install.sh after editing one here.
 if [[ -d "$HOME/.config/herdr-app/mods" ]]; then
@@ -209,8 +210,9 @@ fi
 grep -qs 'agent-config/shell/agents.zsh' "$HOME/.zshrc" \
   || print "\nsource ${(q)repo_dir}/shell/agents.zsh  # agent-config/shell/agents.zsh: agent trust, agy title" >> "$HOME/.zshrc"
 
-# Claude Code hooks for bin/skill-inject (skill rules load when a matching file or command is touched).
-# Adds two entries to ~/.claude/settings.json once; never touches the rest of the file.
+# Claude Code hooks: bin/skill-inject (skill rules load when a matching file or command is touched) and
+# bin/trim-test-output (a test run's output is cut to its last 80 lines).
+# Adds the entries to ~/.claude/settings.json once; never touches the rest of the file.
 if [[ -f "$HOME/.claude/settings.json" ]]; then
   python3 - "$HOME/.claude/settings.json" <<'PY' || print -u2 "install.sh: could not add the skill-inject hooks to Claude settings"
 import json, os, sys, tempfile
@@ -218,6 +220,7 @@ p = sys.argv[1]; d = json.load(open(p)); hooks = d.setdefault("hooks", {})
 want = [
     ("PreToolUse", "Read|Edit|Write|MultiEdit|Bash", "skill-inject --harness claude"),
     ("SessionStart", "compact", "skill-inject --reset"),
+    ("PreToolUse", "Bash", "trim-test-output"),
 ]
 changed = False
 for event, matcher, cmd in want:
