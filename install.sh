@@ -28,6 +28,9 @@ ln -sfn "$repo_dir/bin/hc-grid" "$HOME/.local/bin/hc-grid"
 ln -sfn "$repo_dir/bin/role-agent" "$HOME/.local/bin/role-agent"
 ln -sfn "$repo_dir/bin/agent-state" "$HOME/.local/bin/agent-state"
 ln -sfn "$repo_dir/bin/agent-run" "$HOME/.local/bin/agent-run"
+ln -sfn "$repo_dir/bin/agent-queue" "$HOME/.local/bin/agent-queue"
+ln -sfn "$repo_dir/bin/agent-stats" "$HOME/.local/bin/agent-stats"
+ln -sfn "$repo_dir/bin/factory-board" "$HOME/.local/bin/factory-board"
 ln -sfn "$repo_dir/bin/role-result" "$HOME/.local/bin/role-result"
 ln -sfn "$repo_dir/bin/agy-title" "$HOME/.local/bin/agy-title"
 ln -sfn "$repo_dir/bin/agent-trust" "$HOME/.local/bin/agent-trust"
@@ -36,7 +39,7 @@ ln -sfn "$repo_dir/bin/sessions-index" "$HOME/.local/bin/sessions-index"
 ln -sfn "$repo_dir/bin/skill-inject" "$HOME/.local/bin/skill-inject"
 ln -sfn "$repo_dir/bin/trim-test-output" "$HOME/.local/bin/trim-test-output"
 ln -sfn "$repo_dir/bin/route-hint" "$HOME/.local/bin/route-hint"
-# Herdr mods (review-queue, ai-spend, sessions): copied, not linked, because Herdr skips symlinked mod folders.
+# Herdr mods (review-queue, ai-spend, sessions, factory): copied, not linked, because Herdr skips symlinked mod folders.
 # Herdr hot-reloads them; rerun install.sh after editing one here.
 if [[ -d "$HOME/.config/herdr-app/mods" ]]; then
   for m in "$repo_dir/herdr/mods/"*(/); do
