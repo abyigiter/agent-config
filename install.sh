@@ -39,14 +39,57 @@ ln -sfn "$repo_dir/bin/sessions-index" "$HOME/.local/bin/sessions-index"
 ln -sfn "$repo_dir/bin/skill-inject" "$HOME/.local/bin/skill-inject"
 ln -sfn "$repo_dir/bin/trim-test-output" "$HOME/.local/bin/trim-test-output"
 ln -sfn "$repo_dir/bin/route-hint" "$HOME/.local/bin/route-hint"
-# Herdr mods (review-queue, ai-spend, sessions, factory): copied, not linked, because Herdr skips symlinked mod folders.
-# Herdr hot-reloads them; rerun install.sh after editing one here.
+# Herdr mods (review-queue, ai-spend, sessions, factory, and agent-usage and pane-menu vendored from herdr-powertools):
+# copied, not linked, because Herdr skips symlinked mod folders. Herdr hot-reloads them; rerun install.sh after editing.
 if [[ -d "$HOME/.config/herdr-app/mods" ]]; then
   for m in "$repo_dir/herdr/mods/"*(/); do
     mkdir -p "$HOME/.config/herdr-app/mods/${m:t}"
-    cp "$m"/*.js "$m"/mod.json "$HOME/.config/herdr-app/mods/${m:t}/"
+    rsync -a --exclude keys.json --exclude '*.md' --exclude LICENSE --exclude NOTICE "$m/" "$HOME/.config/herdr-app/mods/${m:t}/"
   done
+  # A mod's keys.json binds its shortcut (agent-usage: cmd-shift-u) unless that key is already taken. pane-menu
+  # becomes the right-click menu of the main layout unless that layout already names another.
+  python3 - "$repo_dir/herdr/mods" "$HOME/.config/herdr-app" <<'PY'
+import json, os, sys, glob
+mods, home = sys.argv[1], sys.argv[2]
+kp = os.path.join(home, "keys.json")
+keys = json.load(open(kp)) if os.path.exists(kp) else {}
+changed = False
+for f in glob.glob(os.path.join(mods, "*", "keys.json")):
+    for scope, binds in json.load(open(f)).items():
+        for k, v in binds.items():
+            if k not in keys.setdefault(scope, {}):
+                keys[scope][k] = v; changed = True
+if changed:
+    json.dump(keys, open(kp, "w"), indent=2)
+lp = os.path.join(home, "layouts", "main.json")
+if os.path.exists(lp):
+    lay = json.load(open(lp))
+    if "terminal_menu" not in lay:
+        lay["terminal_menu"] = "pane-menu"
+        json.dump(lay, open(lp, "w"), indent=2)
+PY
   command -v codeburn >/dev/null || print "install.sh: the ai-spend Herdr mod needs codeburn: npm i -g codeburn"
+  command -v node >/dev/null || print "install.sh: the agent-usage Herdr mod needs Node.js 18+"
+fi
+# Auto Title (github.com/kryptamine/herdr-auto-title) names Herdr tabs and panes we leave unnamed, from the branch,
+# process or agent session topic; names we set (queue tabs, role panes) stay ours. Built from a pinned commit, never a
+# downloaded binary, then run as a login service (desktop install). Config: herdr/auto-title/config.env.
+at_rev=95e025d4a834027f1bd537029603b243a999ecee
+at_src="$HOME/.local/share/agent-config/herdr-auto-title"
+mkdir -p "${at_src:h}"
+mkdir -p "$HOME/.config/herdr-auto-title"
+ln -sfn "$repo_dir/herdr/auto-title/config.env" "$HOME/.config/herdr-auto-title/config.env"
+if [[ -d "$HOME/.config/herdr-app" ]] && command -v go >/dev/null; then
+  if [[ "$(cat "$at_src/.built" 2>/dev/null)" != "$at_rev" ]]; then
+    [[ -d "$at_src/.git" ]] || git clone -q https://github.com/kryptamine/herdr-auto-title.git "$at_src"
+    git -C "$at_src" fetch -q origin && git -C "$at_src" checkout -q "$at_rev" \
+      && (cd "$at_src" && go build -o herdr-auto-title ./cmd/herdr-auto-title) \
+      && "$at_src/herdr-auto-title" desktop install >/dev/null \
+      && print -r -- "$at_rev" > "$at_src/.built" \
+      || print -u2 "install.sh: Auto Title build or install failed; see $at_src"
+  fi
+elif [[ -d "$HOME/.config/herdr-app" ]]; then
+  print "install.sh: Auto Title needs Go to build: brew install go"
 fi
 # Per-repo workflow state and memory live here, never inside a repo.
 mkdir -p "$HOME/.agents/repos"
