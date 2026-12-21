@@ -2,7 +2,7 @@
 name: reviewer
 description: Read-only code reviewer. Reviews the current diff for bugs, security, regressions, and missing tests. Never edits files.
 tools: Read, Grep, Glob, Bash
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 ---
 

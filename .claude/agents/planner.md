@@ -2,7 +2,7 @@
 name: planner
 description: Read-only planner. Turns scout context and requirements into a concrete, step-by-step implementation plan. Never edits files.
 tools: Read, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: medium
 ---
 
