@@ -1,5 +1,5 @@
 #!/usr/bin/env zsh
-# Run a workflow headless, for scripts and other orchestrators (Antigravity). Unverified on a real Mac.
+# Run a workflow headless, for scripts and other orchestrators (Antigravity).
 #   agent-run [--pi] <workflow> "<task>" [args...]
 # Creates the run dir (agent-state run) and prints it, then runs the main session non-interactively: claude -p,
 # or pi -p with --pi, with AGENT_STATE_RUN set so the workflow uses that dir and AGENT_RUN=1 so it never waits

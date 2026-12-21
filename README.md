@@ -127,6 +127,9 @@ No `local/` folder? Clone stays generic. That is the point.
 ~/.local/bin/hc-agent
 ~/.local/bin/agent-state
 ~/.local/bin/agent-run
+~/.local/bin/agent-queue
+~/.local/bin/agent-stats
+~/.local/bin/factory-board
 ~/.local/bin/role-result
 ~/.local/bin/agy-title
 ~/.local/bin/agent-trust
@@ -373,7 +376,19 @@ Same names and arguments on both platforms.
 
 ## Headless runs
 
-`agent-run [--pi] <workflow> "<task>" [args]` runs a whole workflow without a chat: it creates the run dir, prints it, runs the main session as `claude -p` (or `pi -p`), writes `main.log` and `report.md` there, and exits 0 when the run ends done, 4 when it is blocked (the question is in `report.md`; headless runs never wait for an answer), 1 otherwise. Start it from a Herdr terminal and its roles still get live panes. Unverified: it has only run against fake `claude`/`pi` binaries, not on a real Mac.
+`agent-run [--pi] <workflow> "<task>" [args]` runs a whole workflow without a chat: it creates the run dir, prints it, runs the main session as `claude -p` (or `pi -p`), writes `main.log` and `report.md` there, and exits 0 when the run ends done, 4 when it is blocked (the question is in `report.md`; headless runs never wait for an answer), 1 otherwise. Start it from a Herdr terminal and its roles still get live panes. Verified on a real Mac: a headless `/implement` fixed a bug, added its test and passed the Astra review in about 4 minutes.
+
+**Queue.** `agent-queue` keeps a per-repo task queue in `<agent-state root>/queue/` and runs it through `agent-run do`, N at a time, each run in its own worktree:
+
+- `agent-queue add "<task>" [args]`: queue a task. Args default to `ship`, which ends in a draft PR.
+- `agent-queue issues [label]`: queue open GitHub issues labelled `agent` (or the label you give), once each.
+- `agent-queue run [-j N]`: run pending items, 2 at a time by default. Exit codes file them as done, blocked or failed.
+- `agent-queue list`: every item; blocked ones show their question.
+- `agent-queue answer <id> "<answer>"`: write the answer to the run (`answer.md`) and queue it again with `resume`.
+
+**Scorecard.** `agent-stats [days] [--repo <key>]`: per workflow, runs, done/blocked/failed, escalation and replan rates, review BLOCKs per run, provider capacity errors and median minutes, then median minutes per role.
+
+**After the PR.** A draft PR from the queue is yours to watch: open it, mark it ready, and type `/steward` in a Claude session on its branch to have conflicts, CI failures and review comments handled until merge. Claude can't start `/steward` itself.
 
 ## Antigravity
 

@@ -1,0 +1,2 @@
+{ "place": "none", "title": "Factory",
+  "palette": [{ "title": "Factory board", "command": "pane.split", "args": { "direction": "right", "mod": "factory" }, "words": "factory runs queue agents workflow blocked implement" }] }
