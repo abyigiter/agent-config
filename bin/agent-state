@@ -9,7 +9,8 @@
 #   agent-state root                       state dir of this repo (created)
 #   agent-state memory                     path of memory.md (created with a header)
 #   agent-state learn "<line>"             append "- <date>: <line>" to memory.md; skips duplicates; max 240 chars
-#   agent-state run <workflow> "<task>"    create a run dir (state.md, start-status.txt) and print it;
+#   agent-state run <workflow> "<task>"    create a run dir (state.md, start-status.txt) and print it; records the
+#                                          Herdr terminal (terminal=) when started in one;
 #                                          with AGENT_STATE_RUN set (agent-run) print that run dir instead;
 #                                          also marks this repo's runs untouched for 24h as status: abandoned
 #   agent-state find <workflow> "<task>"   print the newest unfinished run of this task from the last 7 days, if any
@@ -135,7 +136,8 @@ step: 0
 repo: ${r:t}
 branch: $(git branch --show-current 2>/dev/null || true)
 worktree: $(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")
-created: $(date +%FT%T%z)" > "$d/state.md"
+created: $(date +%FT%T%z)${HC_TERMINAL_ID:+
+terminal: $HC_TERMINAL_ID}" > "$d/state.md"
   git status --short > "$d/start-status.txt" 2>/dev/null || true
   print -r -- "$d"
 }

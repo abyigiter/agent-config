@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """JSON for the Factory board mod: recent workflow runs and every repo's agent-queue, from ~/.agents/repos.
   factory-board [hours]    runs created or touched in the last <hours> (default 48), newest first"""
-import os, sys, glob, json, time
+import os, sys, glob, json, time, subprocess
 
 hours = float(sys.argv[1]) if len(sys.argv) > 1 else 48
 base = os.environ.get("AGENT_STATE_DIR", os.path.expanduser("~/.agents/repos"))
@@ -34,6 +34,17 @@ for q in glob.glob(os.path.join(base, "*", "queue")):
             if line.startswith("run="):
                 items[line[4:].strip()] = {"id": os.path.basename(f), "dir": repo_dir}
 
+# Herdr terminal -> its tab and whether that tab still exists, so the board can jump to a run's panes.
+tabs = {}
+try:
+    ls = json.loads(subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=10).stdout or "{}")
+    for sp in ls.get("spaces", []):
+        for tb in sp.get("tabs", []):
+            for t in tb.get("terminals", []):
+                tabs[t.get("terminal")] = {"tab": tb.get("id"), "space": sp.get("name"), "panes": len(tb.get("terminals", []))}
+except (OSError, ValueError, subprocess.SubprocessError):
+    pass
+
 runs = []
 for sm in glob.glob(os.path.join(base, "*", "runs", "*", "state.md")):
     mtime = os.path.getmtime(sm)
@@ -50,6 +61,7 @@ for sm in glob.glob(os.path.join(base, "*", "runs", "*", "state.md")):
         "touched": int(mtime * 1000),
         "question": head(os.path.join(d, "report.md")) if st == "blocked" else "",
         "queue": items.get(d),
+        "panes": tabs.get(s.get("terminal")),
     })
 runs.sort(key=lambda r: -r["touched"])
 json.dump({"runs": runs, "queues": queues}, sys.stdout)
