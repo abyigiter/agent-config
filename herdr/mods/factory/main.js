@@ -1,5 +1,5 @@
 // Factory board: every workflow run of the last 48 hours across repos, live from ~/.agents/repos (bin/factory-board),
-// grouped Needs you / Running / Finished, with step, tier, review round and PR. Each repo with an agent-queue shows
+// grouped Needs you / Running / Finished, with step, tier, review round and PR; `N ▸` jumps to the Herdr tab with the run's panes. Each repo with an agent-queue shows
 // its counts and a Run button (agent-queue run, in a new tab). A row opens its details; a blocked queue run shows its
 // question and takes the answer: agent-queue answer writes it to the run, then the queue runs again with resume.
 
@@ -68,6 +68,9 @@ export default class Factory extends View {
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().truncate().text_size(11).text_color(r.status === "abandoned" ? t.muted : t.foreground).child(r.task || "(no task)"))
         .child(div().truncate().text_size(9.5).text_color(t.dim).child(`${facts(r)} · ${r.status} · ${ago(r.touched)}`)))
+      .when(!!r.panes, (el) => el.child(div().id(`fb-go-${r.dir}`).flex_none().px(6).h(20).flex().items_center().rounded(5).text_size(10)
+        .text_color(t.accent).hover((x) => x.bg(t.raised)).on_click((_e, cx) => { cx.stop_propagation(); run("tab.select", { id: r.panes.tab }); })
+        .child(`${r.panes.panes} ▸`)))
       .when(!!r.pr, (el) => el.child(div().flex_none().text_size(10).text_color(t.accent).child("PR")));
   }
 
@@ -139,6 +142,7 @@ export default class Factory extends View {
       .when(r.status === "blocked" && !canAnswer, (el) => el.child(div().text_size(10).text_color(t.dim).child("Not a queue run: answer it in its agent tab.")))
       .when(!!this.err, (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(this.err)))
       .child(h_flex().gap(8).justify_end()
+        .when(!!r.panes, (el) => el.child(btn("fb-panes", `Panes (${r.panes?.panes})`, false, () => { run("tab.select", { id: r.panes.tab }); closeOverlay(props().overlay); })))
         .child(btn("fb-report", "Report", false, () => exec("open", ["-t", `${r.dir}/report.md`])))
         .when(!!r.pr, (el) => el.child(btn("fb-pr", "PR ↗", false, () => exec("open", [r.pr]))))
         .when(canAnswer, (el) => el.child(btn("fb-answer", this.busy ? "Resuming…" : "Answer and resume", true, (_e, cx) => !this.busy && this.resume(cx)))));
