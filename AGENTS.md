@@ -75,4 +75,5 @@ Every turn re-sends the whole conversation, so context size is the bill. Keep it
 
 - Prefer project-local skills over global ones. Canonical dir: `~/.agents/skills/`. Load only the skill matching the task.
 - Slack, email, or GitHub replies I will paste: follow `~/.agents/skills/message/SKILL.md`.
+- Default flow: in Herdr (`HC_TERMINAL_ID` set, `HC_AGENT_ROLE` unset), code work I ask for in plain words (a fix, feature, bug, test gap, PR comments) runs as if I typed `/do <my words>`: it picks the workflow and the roles run in panes. Inline only for a question or lookup, a few-line change in one file, or tooling we are iterating on in this session; say `Route: inline - <reason>` in one line. Outside Herdr the workflow's fallback applies.
 - "Pane(s)", Herdr, or fanning tasks out to agents, outside a workflow: follow `~/.agents/skills/panes/SKILL.md`. A pane is an `hc-agent` pane, never a background shell job.
