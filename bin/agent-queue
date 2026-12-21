@@ -1,11 +1,11 @@
 #!/usr/bin/env zsh
-# Task queue for this repo, run headless by agent-run. Items live in <agent-state root>/queue/<state>/<id>,
+# Task queue for this repo. In Herdr each item runs in its own tab (main session plus role panes); elsewhere headless by agent-run. Items live in <agent-state root>/queue/<state>/<id>,
 # state one of pending running done blocked failed; a move between those dirs is the claim, so runners never clash.
 # Each item file: line 1 the task, then key=value lines (args=, src=, run=, rc=).
 #   agent-queue add "<task>" [args...]     queue a task; args go to the workflow (default: ship, which opens a draft PR)
 #   agent-queue issues [label]             queue open GitHub issues with that label (default agent), once each
 #   agent-queue list                       every item: id, state, task; blocked items show their question
-#   agent-queue run [-j N]                 run pending items, N at a time (default 2), each as agent-run do "<task>" <args>
+#   agent-queue run [-j N]                 run pending items, N at a time (default 2), each as /do "<task>" <args>
 #   agent-queue answer <id> "<answer>"     write the answer into the blocked run and queue it again with resume
 #   agent-queue drop <id>                  remove a pending, blocked or failed item
 set -euo pipefail
@@ -53,23 +53,46 @@ list() {
   return 0
 }
 
-# Run one claimed item (already in running/) to the end and file it by agent-run's exit code.
+# Run one claimed item (already in running/) to the end and file it by the run's status.
+# In Herdr each item gets its own tab, left unnamed so Auto Title names it from its branch and work: the main session runs there interactively (you can watch it and type into
+# it) and its role panes split into that tab. The tab stays open when the run ends. Outside Herdr it runs headless
+# through agent-run.
 one() {
-  local f="$1" task args dir rc=0 log s
+  local f="$1" task args dir rc=0 log s line t
   task="$(head -1 "$f")"; args="$(val "$f" args)"; dir="$(val "$f" run)"
   log="$q/logs/${f:t}.log"
-  if [[ -n "$dir" ]]; then
-    AGENT_STATE_RUN="$dir" "$here/agent-run" do "$task" ${=args} >"$log" 2>&1 || rc=$?
+  if [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v herdr-app >/dev/null; then
+    [[ -n "$dir" ]] || { dir="$("$here/agent-state" run do "$task")"; print -r -- "run=$dir" >> "$f"; }
+    line="/do $task${args:+ $args}"
+    rm -f "$dir/.exited"
+    t="$(herdr-app do tab.new --focus false --argv "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
+      zsh -lc 'export AGENT_STATE_RUN="$1" AGENT_RUN=1; claude "$2" --permission-mode auto; touch "$1/.exited"; exec zsh' _ "$dir" "$line")" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin).get("terminal",""))')"
+    # The board's pane jump follows this run's own tab, not the terminal that ran agent-queue.
+    [[ -z "$t" ]] || "$here/agent-state" set "$dir" terminal="$t" >/dev/null
+    print -r -- "${f:t}  started  $task  (own tab; Auto Title names it)"
+    while :; do
+      s="$("$here/agent-state" get "$dir" status 2>/dev/null || true)"
+      [[ "$s" == (done|blocked|failed) ]] && break
+      [[ -f "$dir/.exited" ]] && { s=failed; break; }
+      sleep 10
+    done
+    case $s in done) rc=0 ;; blocked) rc=4 ;; *) rc=1 ;; esac
   else
-    "$here/agent-run" do "$task" ${=args} >"$log" 2>&1 || rc=$?
-    dir="$(head -1 "$log")"
-    print -r -- "run=$dir" >> "$f"
+    print -r -- "${f:t}  started  $task  (log: $log)"
+    if [[ -n "$dir" ]]; then
+      AGENT_STATE_RUN="$dir" "$here/agent-run" do "$task" ${=args} >"$log" 2>&1 || rc=$?
+    else
+      "$here/agent-run" do "$task" ${=args} >"$log" 2>&1 || rc=$?
+      dir="$(head -1 "$log")"
+      print -r -- "run=$dir" >> "$f"
+    fi
+    mv "$log" "$dir/queue.log" 2>/dev/null || true
   fi
   print -r -- "rc=$rc" >> "$f"
   case $rc in 0) s=done ;; 4) s=blocked ;; *) s=failed ;; esac
-  mv "$log" "$dir/queue.log" 2>/dev/null || true
   mv "$f" "$q/$s/${f:t}"
-  print -r -- "${f:t}  $s  $task"
+  print -r -- "${f:t}  $s  $task  (report: $dir/report.md)"
 }
 
 run() {
