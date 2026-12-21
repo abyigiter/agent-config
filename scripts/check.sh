@@ -74,8 +74,9 @@ patterns=(
   'sk-or-v1-[A-Za-z0-9]{20,}'
   'xox[abpr]-[A-Za-z0-9-]{10,}'
 )
+# agent-usage and pane-menu are vendored third-party code (herdr/mods/*/SOURCE.md); their own words (add_polygon, /Users/me) are not ours.
 joined="$(IFS='|'; echo "${patterns[*]}")"
-if git grep --untracked -nIiE "$joined" -- . ':!scripts/check.sh' ':!local'; then
+if git grep --untracked -nIiE "$joined" -- . ':!scripts/check.sh' ':!local' ':!herdr/mods/agent-usage' ':!herdr/mods/pane-menu'; then
   echo "FAIL leak patterns found above"; fail=1
 else
   echo "ok   no leak patterns"

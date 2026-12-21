@@ -1,0 +1,1 @@
+Vendored from https://github.com/stefanoginella/herdr-powertools/tree/7532bdfad09ac99d972dc95d71322f5a50dd8ec2/packages/agent-usage (test files left out). Update by copying a newer commit after reading its exec and network code.
