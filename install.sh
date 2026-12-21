@@ -212,7 +212,9 @@ grep -qs 'agent-config/shell/agents.zsh' "$HOME/.zshrc" \
 
 # Claude Code hooks: bin/skill-inject (skill rules load when a matching file or command is touched) and
 # bin/trim-test-output (a test run's output is cut to its last 80 lines).
+# Also sets autoCompactWindow to 200K for every model (default `auto` waits until ~400K on 1M models).
 # Adds the entries to ~/.claude/settings.json once; never touches the rest of the file.
+# An existing autoCompactWindow is kept, so `/autocompact` choices win.
 if [[ -f "$HOME/.claude/settings.json" ]]; then
   python3 - "$HOME/.claude/settings.json" <<'PY' || print -u2 "install.sh: could not add the skill-inject hooks to Claude settings"
 import json, os, sys, tempfile
@@ -223,6 +225,9 @@ want = [
     ("PreToolUse", "Bash", "trim-test-output"),
 ]
 changed = False
+if "autoCompactWindow" not in d:
+    d["autoCompactWindow"] = 200000
+    changed = True
 for event, matcher, cmd in want:
     groups = hooks.setdefault(event, [])
     if not any(h.get("command") == cmd for g in groups for h in g.get("hooks", [])):
