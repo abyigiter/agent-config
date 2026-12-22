@@ -1,13 +1,13 @@
 #!/usr/bin/env zsh
 # PR steward: after Ship, a script watches the run's PR and wakes a cheap model only when there is work.
-#   pr-steward start <run-dir>   start the watcher: in Herdr its own unfocused tab, else in the background (log in
+#   pr-steward start <run-dir>   start the watcher: in Herdr a pane in the run's tab (a helper of its main session), else in the background (log in
 #                                <run-dir>/steward/log). Run it from the run's checkout (worktree or repo).
 #   pr-steward watch <run-dir>   the watcher loop (what start runs)
 #   pr-steward stop <run-dir>    stop it at its next poll
 # Every PR_STEWARD_POLL seconds (default 300) it asks gh for the PR's state, checks and unresolved review threads.
 # No tokens are spent while CI is green or pending and no new thread is open. A finished head commit with failed
 # checks, or a new thread whose last comment is not mine, starts a round: the failed logs and threads go into a
-# task file for the steward worker (DeepSeek V4.1 Flash via Pi; a pane beside the watcher in Herdr, `pi -p`
+# task file for the steward worker (DeepSeek V4.1 Flash via Pi; a pane in the same tab in Herdr, `pi -p`
 # elsewhere). It fixes, runs narrow checks and commits; this script then pushes (never force), posts its replies and
 # resolves the threads it fixed. A round that answered review threads with code gets a quick GPT-6.3 Astra review
 # first (role-agent reviewer, medium) and pushes only on OK. A failed check the worker calls flaky (no commit) gets
@@ -39,10 +39,28 @@ case "$cmd" in
     cwd="$(git rev-parse --show-toplevel)" || die "run it from the run's checkout"
     st steward=watching steward_cwd="$cwd"
     rm -f "$sd/stop"
-    if [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v herdr-app >/dev/null; then
-      herdr-app do tab.new --focus false --name "steward ${pr##*/}" --folder "$cwd" --argv "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
-        zsh -lc '"$1" watch "$2" 2>&1 | tee -a "$2/steward/log"; exec zsh' _ "${0:A}" "$dir")" >/dev/null
-      print -r -- "pr-steward: watching $pr in its own tab (steward ${pr##*/})"
+    main="$(get terminal)"; main="${main:-${HC_TERMINAL_ID:-}}"
+    if [[ -n "$main" ]] && command -v herdr-app >/dev/null && herdr-app ls >/dev/null 2>&1; then
+      # A helper of the run's main session with a pane in its tab's grid, like every role (hc-agent), so the
+      # sidebar lists it under that session and not as its own agent.
+      export HC_TERMINAL_ID="$main"
+      read -r of place <<<"$(hc-grid slot)"
+      pane="$(herdr-app ls | OF="$of" python3 -c '
+import os, sys, json
+for s in json.load(sys.stdin)["spaces"]:
+    for t in s["tabs"]:
+        for x in t["terminals"]:
+            if x["terminal"] == os.environ["OF"] and x.get("pane"): print(x["pane"])
+')"
+      [[ -n "$pane" ]] || die "Herdr is not showing the run's terminal $main"
+      t="$(hc run --bg --parent "$main" --no-notify --outlive-parent --label "hc-agent.role=pr-steward" --cwd "$cwd" -- \
+        zsh -c '[[ -z "$3" ]] || export AGENT_STATE_DIR="$3"; "$1" watch "$2" 2>&1 | tee -a "$2/steward/log"; exec zsh' _ "${0:A}" "$dir" "${AGENT_STATE_DIR:-}" \
+        | python3 -c 'import sys, json; print(json.load(sys.stdin)["address"])')"
+      np="$(hc-grid place "$t" "$pane" "$place")" || { hc kill "$t" >/dev/null 2>&1; die "could not give the watcher a pane"; }
+      herdr-app do pane.rename "{\"pane\":\"$np\",\"name\":\"pr-steward\"}" >/dev/null 2>&1 || true
+      hc-grid fit >/dev/null 2>&1 || true
+      st steward_terminal="$t"
+      print -r -- "pr-steward: watching $pr in a pane of the run's tab ($t)"
     else
       ( cd "$cwd" && nohup "${0:A}" watch "$dir" >>"$sd/log" 2>&1 & ) </dev/null
       print -r -- "pr-steward: watching $pr in the background, log $sd/log"
@@ -63,8 +81,9 @@ log "watching $pr every ${poll}s, up to $max rounds"
 
 worker() {  # worker <prompt> <out>
   local cmd=(pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214:nitro --thinking high --append-system-prompt "$HOME/.agents/roles/worker.md")
-  if [[ -n "${HC_TERMINAL_ID:-}" && -z "${HC_AGENT_ROLE:-}" ]]; then
-    "$here/hc-agent" steward "$1" "$2" -- "${cmd[@]}"
+  local main; main="$(get terminal)"; main="${main:-${HC_TERMINAL_ID:-}}"
+  if [[ -n "$main" && -z "${HC_AGENT_ROLE:-}" ]] && herdr-app ls >/dev/null 2>&1; then
+    HC_TERMINAL_ID="$main" "$here/hc-agent" steward "$1" "$2" -- "${cmd[@]}"
   else
     "${cmd[@]}" -p "$(<"$1")" > "$2"
   fi
@@ -131,7 +150,6 @@ print(json.dumps({"state": p["state"], "branch": p["headRefName"], "sha": p["hea
     done
   fi
   print -r -- "$snap" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["threads"], indent=1))' > "$r/threads.json"
-  base="$(git rev-parse HEAD)"
   cat > "$r/task.md" <<EOF
 You are the PR steward for $pr (branch $branch) in $cwd. Round $round of $max.
 
@@ -154,13 +172,18 @@ EOF
   [[ "$s" == ok ]] || finish blocked "round $round: $("$here/role-result" "$r/out.md" blocker 2>/dev/null || print 'no valid result') ($r/out.md)"
   l="$("$here/role-result" "$r/out.md" learned 2>/dev/null || true)"; [[ -z "$l" ]] || "$here/agent-state" learn "$l" >/dev/null || true
   [[ -n "$(git status --porcelain)" ]] && finish blocked "round $round left uncommitted changes in $cwd"
-  commits="$(git rev-list --count "$base..HEAD")"
+  # Count from origin, so a commit an earlier round left unpushed goes out (and gets reviewed) now.
+  commits="$(git rev-list --count "origin/$branch..HEAD")"
   if (( commits > 0 && nth > 0 )); then
     log "round $round: Astra review"
     env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 "$here/role-agent" reviewer --level medium -p \
-      "Review \`git diff $base..HEAD\` in $cwd: fixes for the PR review threads in $r/threads.json and any failed checks in $r/ci.md. Is each fix correct and does it answer its thread? Bugs only, no style. End your reply with a fenced json block: {\"role\":\"reviewer\",\"status\":\"ok\",\"files\":[],\"ac\":[],\"blocker\":\"\",\"learned\":\"\",\"verdict\":\"OK|OK with notes|BLOCK\"}." \
+      "Review \`git diff origin/$branch..HEAD\` in $cwd: fixes for the PR review threads in $r/threads.json and any failed checks in $r/ci.md. Is each fix correct and does it answer its thread? Bugs only, no style. End your reply with a fenced json block: {\"role\":\"reviewer\",\"status\":\"ok\",\"files\":[],\"ac\":[],\"blocker\":\"\",\"learned\":\"\",\"verdict\":\"OK|OK with notes|BLOCK\"}." \
       > "$r/review.md" 2>"$r/review.err" || true
-    v="$("$here/role-result" "$r/review.md" verdict 2>/dev/null || print none)"
+    # Read the verdict from the last json block leniently: a reviewer that fills ac with strings still gave one.
+    v="$(python3 -c 'import json,re,sys
+b=re.findall(r"```json\s*(\{.*?\})\s*```", open(sys.argv[1]).read(), re.S)
+try: print(json.loads(b[-1]).get("verdict") or "none")
+except (IndexError, ValueError): print("none")' "$r/review.md")"
     [[ "$v" == OK* ]] || finish blocked "round $round: review verdict $v, nothing pushed ($r/review.md)"
   fi
   if (( commits > 0 )); then
