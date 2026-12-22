@@ -45,6 +45,7 @@ Already set up? `./install.sh` alone re-links the config. Symlinks. Not a framew
 | `pi/models.json` | Custom OpenRouter model defs Pi doesn't ship yet (Claude Haiku 5.5, GLM 5.4, GLM 5.3 Flash Nitro, DeepSeek V4.1 Flash Nitro). |
 | `bin/agent-state` | Per-repo workflow state and memory outside the repo, in `~/.agents/repos/<key>/`. See [Run state](#run-state-and-repo-memory). |
 | `bin/hc-agent` | Runs an agent role as a live pane in the current [Herdr](https://herdr.dev) tab and returns its report. Every workflow uses it. See [Herdr panes](#herdr-panes). |
+| `bin/pr-steward` | After Ship, watches the run's PR with `gh` every 5 minutes and wakes a DeepSeek pane only on a failed check or a new review comment; fixes, pushes, replies and resolves, max 3 rounds. Rules: Ship in [`.claude/workflow-panes.md`](.claude/workflow-panes.md). |
 | `herdr/mods/` | Herdr panels, copied into `~/.config/herdr-app/mods/` by the installer. Open them from the command palette (cmd-shift-p), or put them in a copy of the layout (`herdr-app do layout.clone '{"name":"main","as":"mine"}'`, then add a block with `{"mod":"review-queue"}` or `{"mod":"ai-spend"}`). **Review requests**: Team (PRs that ask you for a review) and Me, with author, checks and resolved/total review threads, refreshed every 5 minutes; bot authors are hidden unless you toggle them. A row opens the PR dialog with its **Jobs** (every review or fix you started, with live status and a button to jump to its tab). **Review** asks for optional focus, then a harness and model: Claude Code (council, Opus, Sonnet), Pi council, Antigravity council, Codex (GPT-6.3 Astra, read-only) or Grok (plan mode), plus effort. It checks the PR head out in `<clone>/.worktree/pr-<n>` (`bin/pr-worktree`) and opens a tab there. Nothing is posted to the PR. **Fix** (own open PRs with unresolved threads) checks the PR branch out in `<clone>/.worktree/fix-<n>` and runs `/fix-pr-reviews` in a new tab; it pushes, replies and resolves unless "Push when done" is turned off. Local settings in `~/.agents/review-queue.json`: `excludeOwners`, `excludeAuthors` (hide orgs or authors), `teamRepos`. **AI spend**: today's total; click for spend per model and the month so far, from [codeburn](https://github.com/getagentseal/codeburn) (`npm i -g codeburn`); a ↺ Sessions button next to the total opens Sessions. **Sessions**: every old session from Claude Code, Codex, Grok and Antigravity in one list (`bin/sessions-index`), newest first, with search and a harness filter. Click one to resume it in a new tab in its folder. Workflow and test sessions are hidden until you press Auto. A Live tab lists running agents by status (needs you, working, finished, idle); click one to jump to its tab. **Agent usage** (cmd-shift-u, vendored from [herdr-powertools](https://github.com/stefanoginella/herdr-powertools), pinned in its `SOURCE.md`): subscription limits, pace and forecast, and cost per project, model and session for Claude Code, Codex, Antigravity and Pi, from local session files; set DeepSeek and Kimi prices under Settings, Other models; online quota checks stay off. **Pane menu** (same source): the right-click menu of the main layout, with rename, split, zoom, equalize panes and close. |
 | `herdr/auto-title/` | `config.env` for [Auto Title](https://github.com/kryptamine/herdr-auto-title), which names unnamed tabs and panes from the branch, process or agent session topic (queue tabs included). The installer builds it from a pinned commit with Go and runs it as a login service; a tab you rename stays yours. |
 | `.claude/agents/`, `.claude/commands/`, `.claude/workflow-panes.md` | Claude Code role prompts (`scout`, `planner`, `reviewer`, `worker`) and the chain commands. Every chain runs scout on DeepSeek V4.1 Flash and worker on DeepSeek V4.1 Flash Nitro via Pi; planner and reviewer are GPT-6.3 Astra via `role-agent`. `workflow-panes.md` holds the shared pane rules and commands. See [Roles and models](#roles-and-models). |
@@ -129,6 +130,7 @@ No `local/` folder? Clone stays generic. That is the point.
 ~/.local/bin/agent-state
 ~/.local/bin/agent-run
 ~/.local/bin/agent-queue
+~/.local/bin/pr-steward
 ~/.local/bin/agent-stats
 ~/.local/bin/factory-board
 ~/.local/bin/role-result
@@ -188,7 +190,8 @@ After the worker, the reviewer starts and the main session runs the plan's check
 Flags:
 - `plan=<path>`: use that plan (a bot handoff, or the output of `/scout-and-plan`) and skip scout and planner; the classifier runs on the plan alone.
 - `resume`: continue the newest unfinished run of the same task from its last finished step. Without it, an unfinished run is only mentioned.
-- `ship`: after an OK verdict and passing checks, branch if on the default branch, commit, push the feature branch and open a PR from the closing report. Never the default branch, never merges. Without it nothing is committed.
+- Ship is the default: after an OK verdict and passing checks, branch if on the default branch, commit, push the feature branch and open a PR from the closing report, then start `pr-steward` on it. Never the default branch, never merges. `noship` commits nothing; `nosteward` ships without the watcher.
+- `pr-steward`: a script polls the PR with `gh` every 5 minutes and spends no tokens until a check fails or a review thread gets a new comment. Then a DeepSeek V4.1 Flash pane (in its own `steward <n>` tab in Herdr) fixes and commits; the script pushes, replies and resolves. Review-thread fixes get a GPT-6.3 Astra review first. Max 3 rounds; a thread that needs a design change stops it as blocked on the Factory board (run `/fix-pr-reviews`). Stops when the PR is merged or closed. `pr-steward stop <run-dir>` ends it.
 - `council`: the plan step runs [`/council`](#council) (three planners in parallel panes, merged by the main session). Without the flag, the session asks one yes/no question when it rates the task large, ambiguous or architectural. Small tasks keep one planner.
 - UI diffs (`*.tsx`, `*.css`, `webapps/` ...): after review, `/verify` runs with the plan's acceptance criteria; failures go back to the worker once. `noverify` skips it and ends with a `/verify` hint.
 - Self-healing: the plan's Checks are prechecked (`agent-state precheck`: program on PATH, `make -n` accepts the dir and target) before the worker starts; a Nitro 429 retries once on plain DeepSeek Flash; the same BLOCK twice re-plans once (Astra) instead of another fix round; BLOCK reviews' `learned` lines go to `memory.md`.
@@ -279,7 +282,7 @@ flowchart LR
     end
 ```
 
-`/debug` edits nothing if no hypothesis is confirmed; otherwise the worker writes a failing regression test first, then the fix, and the main session reruns the test (`ship` works here too). `/test-gap` never edits production code. `/rollout-check` is read-only end to end.
+`/debug` edits nothing if no hypothesis is confirmed; otherwise the worker writes a failing regression test first, then the fix, and the main session reruns the test (it ships by default too). `/test-gap` never edits production code. `/rollout-check` is read-only end to end.
 
 Sources: debug ([Claude Code](.claude/commands/debug.md) · [Pi](pi/prompts/debug.md)) · test-gap ([Claude Code](.claude/commands/test-gap.md) · [Pi](pi/prompts/test-gap.md)) · rollout-check ([Claude Code](.claude/commands/rollout-check.md) · [Pi](pi/prompts/rollout-check.md))
 
@@ -360,13 +363,13 @@ Same names and arguments on both platforms.
 ```
 /scout-and-plan migrate auth to OAuth                     # scout -> planner, no edits
 /implement add input validation to the signup handler    # scout -> planner -> worker -> checks -> reviewer, fix loop (Herdr panes when inside Herdr)
-/implement plan=<path> add input validation [ship] [resume] # existing plan, optional commit+push+PR, continue an unfinished run
+/implement plan=<path> add input validation [noship] [resume] # existing plan, skip commit+push+PR, continue an unfinished run
 /council should webhooks retry in the worker or the queue? # 3 planners in parallel panes, merged into one decision memo
 /council-review 42 comment                               # 3 blind reviewers in parallel panes, merged into one PR review
 /verify signup form shows the new error state           # verifier pane checks it in ego-browser, screenshots + PASS/FAIL
 /cr high 42                                               # Claude Code: built-in /code-review + --comment; Pi: Gemini 4 Neon reviewer. Both post ONE review
 /fix-pr-reviews 42                                       # scout -> planner -> worker -> main session approves -> commit, push, reply, resolve
-/do the signup form accepts empty emails ship            # picks the workflow (here /debug), prints Route: ..., runs it
+/do the signup form accepts empty emails                 # picks the workflow (here /debug), prints Route: ..., runs it
 /debug 502 on POST /transfers after deploy             # scout -> planner (ranked hypotheses) -> worker (check, then fix)
 /test-gap                                                # reviewer finds untested changes -> worker writes tests only
 /rollout-check apps/api                                  # scout -> reviewer, read-only dev/stg drift and rollout risk
@@ -381,7 +384,7 @@ Same names and arguments on both platforms.
 
 **Queue.** `agent-queue` keeps a per-repo task queue in `<agent-state root>/queue/` and runs it through `agent-run do`, N at a time, each run in its own worktree:
 
-- `agent-queue add "<task>" [args]`: queue a task. Args default to `ship`, which ends in a draft PR.
+- `agent-queue add "<task>" [args]`: queue a task. Every run ships by default, which ends in an open PR (not a draft) watched by `pr-steward`.
 - `agent-queue issues [label]`: queue open GitHub issues labelled `agent` (or the label you give), once each.
 - `agent-queue run [-j N]`: run pending items, 2 at a time by default. Exit codes file them as done, blocked or failed.
 - `agent-queue list`: every item; blocked ones show their question.
@@ -389,7 +392,7 @@ Same names and arguments on both platforms.
 
 **Scorecard.** `agent-stats [days] [--repo <key>]`: per workflow, runs, done/blocked/failed, escalation and replan rates, review BLOCKs per run, provider capacity errors and median minutes, then median minutes per role.
 
-**After the PR.** A draft PR from the queue is yours to watch: open it, mark it ready, and type `/steward` in a Claude session on its branch to have conflicts, CI failures and review comments handled until merge. Claude can't start `/steward` itself.
+**After the PR.** `pr-steward` handles failed checks and small review comments on its own (max 3 rounds). For merge conflicts or a long review, type `/steward` in a Claude session on its branch; Claude can't start `/steward` itself.
 
 ## Antigravity
 

@@ -1,6 +1,6 @@
 ---
-description: "Scout (DeepSeek V4.1 Flash via Pi) gathers context, planner writes the plan, worker (DeepSeek Flash Nitro via Pi) implements it, the main session runs the plan's checks, reviewer (GPT-6.3 Astra) reviews blind, worker fixes; the same BLOCK twice re-plans once; UI diffs get a browser check. `plan=<path>`: use that plan, skip scout and planner. `council`: 3 planners; `noverify`: skip the browser check; `ship`: commit, push, PR; `resume`: continue an unfinished run."
-argument-hint: <task> [plan=<path>] [council] [noverify] [ship] [resume]
+description: "Scout (DeepSeek V4.1 Flash via Pi) gathers context, planner writes the plan, worker (DeepSeek Flash Nitro via Pi) implements it, the main session runs the plan's checks, reviewer (GPT-6.3 Astra) reviews blind, worker fixes; the same BLOCK twice re-plans once; UI diffs get a browser check. `plan=<path>`: use that plan, skip scout and planner. `council`: 3 planners; `noverify`: skip the browser check; ships by default (commit, push, PR, then the PR steward watches CI and reviews), `noship` stops before the commit, `nosteward` skips the watcher; `resume`: continue an unfinished run."
+argument-hint: <task> [plan=<path>] [council] [noverify] [noship] [nosteward] [resume]
 ---
 Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow it for every role (panes in Herdr, fallback otherwise), including Run state, Closing report, Failure handling and Ship. Workflow name: `implement`. Picks (Model picks in the panes file): `planner` is GPT-6.3 Astra via `role-agent planner` (Fable only when I ask); `reviewer` is GPT-6.3 Astra through `role-agent` at `--level high` for a high-risk diff, `medium` otherwise. State each pick and why in one line before calling the role.
 
@@ -19,6 +19,6 @@ Run this as an agent chain. Read `~/.claude/workflow-panes.md` first and follow 
    - Still BLOCK on the same finding or criterion: Replan (Failure handling, panes file). On a new finding: the next tier of the Escalation ladder (panes file). Then repeat steps 5 and 6. Still BLOCK after the replan or the top tier: stop and ask me one concrete question.
 8. If the diff touches UI files (`*.tsx`, `*.jsx`, `*.vue`, `*.css`, `*.scss`, `*.html`, templates, or `webapps/`) and the arguments do not include `noverify`, run `/verify` (`~/.claude/commands/verify.md`) with the plan's acceptance criteria; FAIL items go to `worker` (same pane) for one fix round, then checks, review and verify again. The app cannot start (missing env or service): list it under Unverified and go on. With `noverify`, end your report with `UI changed: run /verify <what to check>`.
 9. Append the `learned` field of the worker's result and of every BLOCK review, if any, with `agent-state learn`. If the reviewer pick was high risk because the change could lose data or touch security, also run a second independent `reviewer` (`role-agent reviewer` with its default chain, so Gemini 4 Neon and not Astra; `--fresh`, role name `reviewer2`) on the same commit before integrating.
-10. If the arguments include `ship`: Ship (panes file).
+10. Unless the arguments include `noship`: Ship (panes file).
 
 Finish with the Closing report (panes file).

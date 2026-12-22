@@ -58,8 +58,10 @@ for sm in glob.glob(os.path.join(base, "*", "runs", "*", "state.md")):
         "workflow": s.get("workflow", "?"), "task": s.get("task", ""), "status": st,
         "step": s.get("step", ""), "tier": s.get("tier", ""), "round": s.get("round", ""),
         "replan": s.get("replan", ""), "pr": s.get("pr", ""), "worktree": s.get("worktree", ""),
+        "steward": s.get("steward", ""),
         "touched": int(mtime * 1000),
-        "question": head(os.path.join(d, "report.md")) if st == "blocked" else "",
+        "question": head(os.path.join(d, "report.md")) if st == "blocked"
+        else head(os.path.join(d, "steward", "report.md")) if s.get("steward") == "blocked" else "",
         "queue": items.get(d),
         "panes": tabs.get(s.get("terminal")),
     })

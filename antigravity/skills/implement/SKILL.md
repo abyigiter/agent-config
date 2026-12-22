@@ -1,6 +1,6 @@
 ---
 name: implement
-description: "Scout (DeepSeek V4.1 Flash) gathers context, planner (GPT-6.3 Astra) writes the plan, worker (DeepSeek Flash Nitro) implements, the main session runs the plan's checks, reviewer (Gemini 4 Neon) reviews blind, worker fixes; the same BLOCK twice re-plans once; UI diffs get a browser check. `plan=<path>`: use that plan; `council`: 3 planners; `noverify`: skip the browser check; `ship`: commit, push, PR; `resume`. Only when I type /implement."
+description: "Scout (DeepSeek V4.1 Flash) gathers context, planner (GPT-6.3 Astra) writes the plan, worker (DeepSeek Flash Nitro) implements, the main session runs the plan's checks, reviewer (Gemini 4 Neon) reviews blind, worker fixes; the same BLOCK twice re-plans once; UI diffs get a browser check. `plan=<path>`: use that plan; `council`: 3 planners; `noverify`: skip the browser check; ships by default (commit, push, PR, PR steward), `noship` stops before the commit; `resume`. Only when I type /implement."
 ---
 Follow `~/.claude/commands/implement.md` exactly, reading `$ARGUMENTS` there as the text after `/implement` in my message.
 

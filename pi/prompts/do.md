@@ -1,5 +1,5 @@
 ---
-description: "Routes a task to /debug, /implement, /test-gap, /scout-and-plan or /rollout-check, prints `Route: <workflow> - <reason>`, then runs it. `plan=`, `ship`, `resume` pass through"
+description: "Routes a task to /debug, /implement, /test-gap, /scout-and-plan or /rollout-check, prints `Route: <workflow> - <reason>`, then runs it. `plan=`, `noship`, `resume` pass through"
 ---
 Follow `~/.claude/commands/do.md` exactly, reading `$ARGUMENTS` there as: $@
 

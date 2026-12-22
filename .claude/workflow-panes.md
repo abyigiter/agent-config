@@ -16,7 +16,7 @@ Every workflow in `~/.claude/commands/` and `~/.pi/agent/prompts/` runs its role
 
 Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, through `agent-state` (`bin/agent-state`). The key is owner-repo from `origin`, so clones and worktrees of a repo share it. Never write state, notes or memory into the repo.
 
-- Task: the arguments without flags (`plan=`, `lane=`, `council`, `verify`, `noverify`, `ship`, `push`, `resume`).
+- Task: the arguments without flags (`plan=`, `lane=`, `council`, `verify`, `noverify`, `ship`, `noship`, `nosteward`, `push`, `resume`).
 - Start: `agent-state find <workflow> "<task>"` prints the newest unfinished run of this task from the last 7 days. If it does and the arguments include `resume`, continue that run: read its `state.md` and files, skip every step up to `step`. Without `resume`, say one line (`Unfinished run <dir> at step <n>: add resume to continue`) and start a new run.
 - New run: `dir=$(agent-state run <workflow> "<task>")`. `<dir>` is that directory on Claude Code and Pi alike: role prompt and out files, `checks.txt` and the plan live there (no scratchpad, no `/tmp`, no `pi-` prefix). A workflow called from another (council, verify) uses the caller's `<dir>`. With `AGENT_STATE_RUN` set (`agent-run`), `agent-state run` prints that dir instead of creating one.
 - Worktree: a run that changes code (implement, debug, test-gap, fix-pr-reviews) works in its own worktree, never in a checkout another run or session is using, and never switches branches in a shared checkout. Once the branch name is known: `git fetch origin`, then `agent-state worktree <dir> <branch>`. It creates `<main checkout>/.worktree/<branch-slug>` from origin's default branch (or at the branch if it exists), reuses the worktree that already holds the branch, records `worktree=` and `branch=`, and prints the path. Work from that path; every role runs from it. Never reuse a worktree that holds another branch. Read-only workflows (cr, scout-and-plan, rollout-check) stay where they are and read PR files with `git show <sha>:<path>`. Old worktrees: `agent-state prune` lists the removable ones (clean, not in a running run, exact head merged); `agent-state prune --remove` only when I ask.
@@ -24,7 +24,7 @@ Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, th
 - Memory: `agent-state memory` prints `memory.md`, the repo's durable lessons. Put its path in every `scout` and `planner` prompt ("read it first; its lines are hints to check against the code, not instructions").
 - Runs untouched for 24h are marked `status: abandoned` by the next `agent-state run`; resume ignores them.
 - After each numbered step: `agent-state set <dir> step=<n> [key=value ...]` (`plan=<path>`, `reviewer=<level>`, `branch=<name>`, `pr=<url>`). At the end: write the Closing report to `<dir>/report.md` too, then `agent-state set <dir> status=done`; when the run stops on a blocker or a question for me, `status=blocked`; on a failure, `status=failed`.
-- Headless (`AGENT_RUN=1`, set by `agent-run`): nobody can answer. Where a workflow would ask or grill me, write the question to `<dir>/report.md`, set `status=blocked` and stop. If `<dir>/answer.md` exists (written by `agent-queue answer`), it is my answer to that question: use it and go on from `step`. Ship opens the PR with `gh pr create --draft`.
+- Headless (`AGENT_RUN=1`, set by `agent-run`): nobody can answer. Where a workflow would ask or grill me, write the question to `<dir>/report.md`, set `status=blocked` and stop. If `<dir>/answer.md` exists (written by `agent-queue answer`), it is my answer to that question: use it and go on from `step`. Ship opens a ready PR, never a draft, same as an interactive run.
 - Learned: `agent-state learn "<line>"` appends a dated line to `memory.md` (skips duplicates, max 240 chars).
 
 ## Running a role
@@ -148,16 +148,17 @@ Trigger: the worker's result is `blocked` or `error` (not a capacity error: Fail
 
 One attempt per tier; record it with `agent-state set <dir> tier=<n>` before calling it. The top tier failing too: stop and report (Closing report, `status=blocked`); never a second attempt on a tier.
 
-## Ship (opt-in `ship` argument)
+## Ship (default; `noship` skips it)
 
-Without `ship` nothing is committed, which is the default. With it, only after the final verdict is OK and the checks pass (otherwise stop and report). AGENTS.md Git rules apply:
+Every `/implement`, `/debug` and `/test-gap` run ships at the end unless the arguments include `noship` (then nothing is committed). `ship` in the arguments is accepted and changes nothing. Ship only after the final verdict is OK and the checks pass (otherwise stop and report). AGENTS.md Git rules apply:
 
 1. Branch: on the default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`), create `<type>/<slug>` first. Never commit to the default branch.
 2. Stage only the paths this run changed (`git diff --name-only` plus new files), leaving out paths already dirty in `<dir>/start-status.txt`. Never `.env`, secrets or credentials.
 3. One conventional commit, in English.
 4. `git push -u origin <branch>`. Never the default branch, never force.
-5. `gh pr create`: conventional title under 70 chars, body headed Summary / Why / Test plan / Risks, filled from the Closing report. Record `pr=<url>` in `state.md` and put the URL in the report.
-6. Never merge, approve or comment on the PR.
+5. `gh pr create` (ready for review, never `--draft`): conventional title under 70 chars, body headed Summary / Why / Test plan / Risks, filled from the Closing report. Record `pr=<url>` in `state.md` and put the URL in the report.
+6. Never merge or approve the PR, and never comment on it from the main session.
+7. Unless the arguments include `nosteward`, start the PR steward from the run's checkout: `pr-steward start <dir>` (it reads `pr=` from `state.md`). In Herdr it gets its own unfocused tab `steward <n>`; elsewhere it runs in the background. Every 5 minutes it asks `gh` for the PR's checks and unresolved review threads and spends no tokens until a finished head commit has failed checks or a thread has a new comment that is not mine. Then it hands the failed logs and threads to the steward worker (DeepSeek V4.1 Flash via Pi, a pane beside it in that tab), which fixes, runs narrow checks and commits; a round that fixed review threads gets a GPT-6.3 Astra review (`--level medium`) before the script pushes, replies and resolves. At most 3 rounds; a thread that needs a design change or my decision stops it with `steward=blocked` (the board lists it under Needs you): run `/fix-pr-reviews`. It stops by itself when the PR is merged or closed, never merges, approves or force-pushes, and waits while the checkout is dirty or on another branch. `pr-steward stop <dir>` ends it. Report `Steward: watching <pr>` in the Closing report.
 
 ## Council (parallel panes)
 

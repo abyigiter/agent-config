@@ -1,6 +1,6 @@
 ---
 name: do
-description: "Routes a task to /debug, /implement, /test-gap, /scout-and-plan or /rollout-check, prints `Route: <workflow> - <reason>`, then runs it. `plan=`, `ship`, `resume` pass through. Only when I type /do."
+description: "Routes a task to /debug, /implement, /test-gap, /scout-and-plan or /rollout-check, prints `Route: <workflow> - <reason>`, then runs it. `plan=`, `noship`, `resume` pass through. Only when I type /do."
 ---
 Follow `~/.claude/commands/do.md` exactly, reading `$ARGUMENTS` there as the text after `/do` in my message.
 
