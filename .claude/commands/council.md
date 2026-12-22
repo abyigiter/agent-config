@@ -1,5 +1,5 @@
 ---
-description: Three blind planners on different models (Fable, GPT-6.3 Astra, Kimi K3.1 Pro) answer a plan or decision question in parallel panes; the main session merges them into one plan or decision memo.
+description: Three blind planners on different models (Fable, GPT-6.3 Astra, Kimi K3.1 Pro) answer a plan or decision question in parallel; the main session merges them into one plan or decision memo.
 argument-hint: <question, design choice, or task to plan>
 ---
 Council on: $ARGUMENTS

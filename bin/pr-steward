@@ -1,13 +1,13 @@
 #!/usr/bin/env zsh
 # PR steward: after Ship, a script watches the run's PR and wakes a cheap model only when there is work.
-#   pr-steward start <run-dir>   start the watcher: in Herdr a pane in the run's tab (a helper of its main session), else in the background (log in
+#   pr-steward start <run-dir>   start the watcher: in Herdr a helper of the run's main session with no pane (open it from the agents list), else in the background (log in
 #                                <run-dir>/steward/log). Run it from the run's checkout (worktree or repo).
 #   pr-steward watch <run-dir>   the watcher loop (what start runs)
 #   pr-steward stop <run-dir>    stop it at its next poll
 # Every PR_STEWARD_POLL seconds (default 300; PR_STEWARD_FAST, default 60, while checks run) it asks gh for the PR's state, checks and unresolved review threads.
 # No tokens are spent while CI is green or pending and no new thread is open. A finished head commit with failed
 # checks, or a new thread whose last comment is not mine, starts a round: the failed logs and threads go into a
-# task file for the steward worker (DeepSeek V4.1 Flash via Pi; a pane in the same tab in Herdr, `pi -p`
+# task file for the steward worker (DeepSeek V4.1 Flash via Pi; a helper of the same session in Herdr, `pi -p`
 # elsewhere). It fixes, runs narrow checks and commits; this script then pushes (never force), posts its replies and
 # resolves the threads it fixed. A round that answered review threads with code gets a quick GPT-6.3 Astra review
 # first (role-agent reviewer, medium) and pushes only on OK; a BLOCK goes back to the worker with the review, then
@@ -42,26 +42,13 @@ case "$cmd" in
     rm -f "$sd/stop"
     main="$(get terminal)"; main="${main:-${HC_TERMINAL_ID:-}}"
     if [[ -n "$main" ]] && command -v herdr-app >/dev/null && herdr-app ls >/dev/null 2>&1; then
-      # A helper of the run's main session with a pane in its tab's grid, like every role (hc-agent), so the
-      # sidebar lists it under that session and not as its own agent.
-      export HC_TERMINAL_ID="$main"
-      read -r of place <<<"$(hc-grid slot)"
-      pane="$(herdr-app ls | OF="$of" python3 -c '
-import os, sys, json
-for s in json.load(sys.stdin)["spaces"]:
-    for t in s["tabs"]:
-        for x in t["terminals"]:
-            if x["terminal"] == os.environ["OF"] and x.get("pane"): print(x["pane"])
-')"
-      [[ -n "$pane" ]] || die "Herdr is not showing the run's terminal $main"
+      # A helper of the run's main session with no pane, like every role (hc-agent): the agents list shows it
+      # under that session; click it there to look at it.
       t="$(hc run --bg --parent "$main" --no-notify --outlive-parent --label "hc-agent.role=pr-steward" --cwd "$cwd" -- \
         zsh -c '[[ -z "$3" ]] || export AGENT_STATE_DIR="$3"; "$1" watch "$2" 2>&1 | tee -a "$2/steward/log"; exec zsh' _ "${0:A}" "$dir" "${AGENT_STATE_DIR:-}" \
         | python3 -c 'import sys, json; print(json.load(sys.stdin)["address"])')"
-      np="$(hc-grid place "$t" "$pane" "$place")" || { hc kill "$t" >/dev/null 2>&1; die "could not give the watcher a pane"; }
-      herdr-app do pane.rename "{\"pane\":\"$np\",\"name\":\"pr-steward\"}" >/dev/null 2>&1 || true
-      hc-grid fit >/dev/null 2>&1 || true
       st steward_terminal="$t"
-      print -r -- "pr-steward: watching $pr in a pane of the run's tab ($t)"
+      print -r -- "pr-steward: watching $pr as a helper of $main ($t), open it from the agents list"
     else
       ( cd "$cwd" && nohup "${0:A}" watch "$dir" >>"$sd/log" 2>&1 & ) </dev/null
       print -r -- "pr-steward: watching $pr in the background, log $sd/log"
@@ -127,7 +114,7 @@ print(json.dumps({"state": p["state"], "branch": p["headRefName"], "sha": p["hea
   [[ "$state" == OPEN ]] || finish done "PR is $state"
   ci=0; (( $(j '["pending"]') == 0 && $(j '["bad"].__len__()') > 0 )) && ! grep -qx "ci:$sha" "$sd/seen" && ci=1
   nth="$(j '["threads"].__len__()')" pend="$(j '["pending"]')" nbad="$(j '["bad"].__len__()')"
-  # One line in the pane whenever the picture changes, so a quiet pane still shows it is alive.
+  # One line in its log whenever the picture changes, so a quiet watcher still shows it is alive.
   now="checks: $pend pending, $nbad failed; $nth new thread(s)"; [[ "$now" == "${last:-}" ]] || { log "$now"; last="$now"; }
   # Poll every PR_STEWARD_FAST seconds (default 60) while checks run, so a failure is caught within a minute.
   if (( ! ci && ! nth )); then st steward=watching; sleep $(( pend ? ${PR_STEWARD_FAST:-60} : poll )); continue; fi
@@ -171,7 +158,7 @@ New review threads: $r/threads.json ($nth; each has its thread id and comments, 
 End your reply with a fenced json block: {"role":"steward","status":"ok|blocked|error","files":["<path>"],"ac":[],"blocker":"","learned":""}. blocker: why, when status is not ok. learned: one non-obvious, verified, lasting lesson a later task would otherwise get wrong, else "".
 EOF
   log "round $round: $nth thread(s), ci=$ci"
-  worker "$r/task.md" "$r/out.md" || finish blocked "the steward worker stopped (round $round): see its pane or $r/out.md"
+  worker "$r/task.md" "$r/out.md" || finish blocked "the steward worker stopped (round $round): see it in the agents list or $r/out.md"
   s="$("$here/role-result" "$r/out.md" status 2>/dev/null || print error)"
   [[ "$s" == ok ]] || finish blocked "round $round: $("$here/role-result" "$r/out.md" blocker 2>/dev/null || print 'no valid result') ($r/out.md)"
   l="$("$here/role-result" "$r/out.md" learned 2>/dev/null || true)"; [[ -z "$l" ]] || "$here/agent-state" learn "$l" >/dev/null || true
@@ -207,7 +194,7 @@ Your first task, with its rules, was $r/task.md.
 
 End your reply with a fenced json block: {"role":"steward","status":"ok|blocked|error","files":["<path>"],"ac":[],"blocker":"","learned":""}.
 EOF
-      worker "$r/fix-$fix.md" "$r/fix-$fix-out.md" || finish blocked "the steward worker stopped (round $round, fix $fix): see its pane or $r/fix-$fix-out.md"
+      worker "$r/fix-$fix.md" "$r/fix-$fix-out.md" || finish blocked "the steward worker stopped (round $round, fix $fix): see it in the agents list or $r/fix-$fix-out.md"
       s="$("$here/role-result" "$r/fix-$fix-out.md" status 2>/dev/null || print error)"
       [[ "$s" == ok ]] || finish blocked "round $round fix $fix: $("$here/role-result" "$r/fix-$fix-out.md" blocker 2>/dev/null || print 'no valid result') ($r/fix-$fix-out.md)"
       [[ -n "$(git status --porcelain)" ]] && finish blocked "round $round fix $fix left uncommitted changes in $cwd"

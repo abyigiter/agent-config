@@ -170,7 +170,7 @@ worktree() {
   [[ "${common:t}" == .git ]] || die "no main checkout (bare repo): $common"
   main="${common:h}"
   # A worktree that already has the branch is this run's (resume, fix rounds).
-  p="$(git worktree list --porcelain | B="refs/heads/$br" awk '/^worktree /{w=substr($0,10)} $0=="branch "ENVIRON["B"]{print w; exit}')"
+  p="$(git worktree list --porcelain | B="refs/heads/$br" awk '/^worktree /{w=substr($0,10)} $0=="branch "ENVIRON["B"]&& !f{print w; f=1}')"
   if [[ -z "$p" ]]; then
     p="$main/.worktree/$(slugify "$br")"
     [[ ! -e "$p" ]] || die "$p exists on another branch: pick another branch name"

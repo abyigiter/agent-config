@@ -1,6 +1,6 @@
 ---
 name: council
-description: "Three blind planners (GPT-6.3 Astra, Gemini 4 Neon, Kimi K3.1 Pro) answer a plan or decision question in parallel panes; the main session merges them into one plan or decision memo. Only when I type /council."
+description: "Three blind planners (GPT-6.3 Astra, Gemini 4 Neon, Kimi K3.1 Pro) answer a plan or decision question in parallel; the main session merges them into one plan or decision memo. Only when I type /council."
 ---
 Follow `~/.claude/commands/council.md` exactly, reading `$ARGUMENTS` there as the text after `/council` in my message.
 

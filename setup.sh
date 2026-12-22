@@ -102,5 +102,5 @@ report
 print
 print "Left for you:"
 print "  1. ego lite (browser for /verify): install from https://lite.ego.app/ and finish its onboarding; it adds ego-browser."
-print "  2. Open Herdr (herdr-app) and run claude or pi inside it to get live agent panes."
+print "  2. Open Herdr (herdr-app) and run claude or pi inside it so workflow roles run as live Herdr helpers (open them from the agents list)."
 print "  3. Machine-local MCPs, if you use them: ~/.pi/agent/mcp.json and ~/.config/opencode/*.token (see README)."

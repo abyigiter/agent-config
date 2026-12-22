@@ -1,6 +1,6 @@
 ---
 name: council-review
-description: "Three blind reviewers (GLM 5.4, GPT-6.3 Astra, Kimi K3.1 Pro) review a PR or diff in parallel panes; the main session merges, dedupes and ranks by agreement. Only when I type $council-review (Codex has no /council-review command; skills run with $council-review)."
+description: "Three blind reviewers (GLM 5.4, GPT-6.3 Astra, Kimi K3.1 Pro) review a PR or diff in parallel; the main session merges, dedupes and ranks by agreement. Only when I type $council-review (Codex has no /council-review command; skills run with $council-review)."
 ---
 Follow `~/.claude/commands/council-review.md` exactly, reading `$ARGUMENTS` there as the text after `council-review` in my message.
 
@@ -10,4 +10,4 @@ You are in Codex, so:
 - Prompt and out files go in the run dir from `agent-state`, with the same names as Claude Code: no `/tmp`, no `pi-` prefix; "scratchpad" means that run dir.
 - A reference to another `~/.claude/commands/<x>.md` means that workflow, run the same way.
 - Run role commands, `gh` and `git` network calls outside the sandbox: they need the network and `~/.agents`.
-- Council members are the Pi seats of that workflow, each its own pane or `-p` process. Your own session is not a seat: the Astra seat still runs as a separate `role-agent` call, so the three stay blind to each other.
+- Council members are the Pi seats of that workflow, each its own Herdr helper or `-p` process. Your own session is not a seat: the Astra seat still runs as a separate `role-agent` call, so the three stay blind to each other.
