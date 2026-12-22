@@ -4,7 +4,7 @@
 #                                <run-dir>/steward/log). Run it from the run's checkout (worktree or repo).
 #   pr-steward watch <run-dir>   the watcher loop (what start runs)
 #   pr-steward stop <run-dir>    stop it at its next poll
-# Every PR_STEWARD_POLL seconds (default 300) it asks gh for the PR's state, checks and unresolved review threads.
+# Every PR_STEWARD_POLL seconds (default 300; PR_STEWARD_FAST, default 60, while checks run) it asks gh for the PR's state, checks and unresolved review threads.
 # No tokens are spent while CI is green or pending and no new thread is open. A finished head commit with failed
 # checks, or a new thread whose last comment is not mine, starts a round: the failed logs and threads go into a
 # task file for the steward worker (DeepSeek V4.1 Flash via Pi; a pane in the same tab in Herdr, `pi -p`
@@ -126,8 +126,11 @@ print(json.dumps({"state": p["state"], "branch": p["headRefName"], "sha": p["hea
   state="$(j '["state"]')" branch="$(j '["branch"]')" sha="$(j '["sha"]')"
   [[ "$state" == OPEN ]] || finish done "PR is $state"
   ci=0; (( $(j '["pending"]') == 0 && $(j '["bad"].__len__()') > 0 )) && ! grep -qx "ci:$sha" "$sd/seen" && ci=1
-  nth="$(j '["threads"].__len__()')"
-  if (( ! ci && ! nth )); then st steward=watching; sleep "$poll"; continue; fi
+  nth="$(j '["threads"].__len__()')" pend="$(j '["pending"]')" nbad="$(j '["bad"].__len__()')"
+  # One line in the pane whenever the picture changes, so a quiet pane still shows it is alive.
+  now="checks: $pend pending, $nbad failed; $nth new thread(s)"; [[ "$now" == "${last:-}" ]] || { log "$now"; last="$now"; }
+  # Poll every PR_STEWARD_FAST seconds (default 60) while checks run, so a failure is caught within a minute.
+  if (( ! ci && ! nth )); then st steward=watching; sleep $(( pend ? ${PR_STEWARD_FAST:-60} : poll )); continue; fi
   # Never touch work in progress or another branch.
   if [[ "$(git branch --show-current)" != "$branch" ]]; then log "checkout is not on $branch, waiting"; sleep "$poll"; continue; fi
   if [[ -n "$(git status --porcelain)" ]]; then log "checkout has uncommitted changes, waiting"; sleep "$poll"; continue; fi
