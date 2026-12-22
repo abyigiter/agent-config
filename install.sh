@@ -37,7 +37,6 @@ ln -sfn "$repo_dir/bin/agy-title" "$HOME/.local/bin/agy-title"
 ln -sfn "$repo_dir/bin/agent-trust" "$HOME/.local/bin/agent-trust"
 ln -sfn "$repo_dir/bin/pr-worktree" "$HOME/.local/bin/pr-worktree"
 ln -sfn "$repo_dir/bin/sessions-index" "$HOME/.local/bin/sessions-index"
-ln -sfn "$repo_dir/bin/skill-inject" "$HOME/.local/bin/skill-inject"
 ln -sfn "$repo_dir/bin/trim-test-output" "$HOME/.local/bin/trim-test-output"
 ln -sfn "$repo_dir/bin/route-hint" "$HOME/.local/bin/route-hint"
 # Herdr mods (review-queue, ai-spend, sessions, factory, and agent-usage and pane-menu vendored from herdr-powertools):
@@ -128,8 +127,8 @@ for src in "$repo_dir"/skills/*/; do
   [[ -f "$src/SKILL.md" ]] || continue
   link_skill "${src%/}" "$(basename "$src")"
 done
-# Which file or command loads which skill's rules (bin/skill-inject reads it; a repo adds .agents/skill-triggers.json).
-ln -sfn "$repo_dir/skills/triggers.json" "$HOME/.agents/skill-triggers.json"
+# skill-inject was removed: drop its old links.
+rm -f "$HOME/.local/bin/skill-inject" "$HOME/.agents/skill-triggers.json"
 
 if [[ -d "$repo_dir/local/skills" ]]; then
   for s in "$repo_dir/local/skills"/*; do
@@ -258,22 +257,26 @@ fi
 grep -qs 'agent-config/shell/agents.zsh' "$HOME/.zshrc" \
   || print "\nsource ${(q)repo_dir}/shell/agents.zsh  # agent-config/shell/agents.zsh: agent trust, agy title" >> "$HOME/.zshrc"
 
-# Claude Code hooks: bin/skill-inject (skill rules load when a matching file or command is touched) and
-# bin/trim-test-output (a test run's output is cut to its last 80 lines).
+# Claude Code hooks: bin/trim-test-output (a test run's output is cut to its last 80 lines).
 # Also sets autoCompactWindow to 200K for every model (default `auto` waits until ~400K on 1M models).
 # Adds the entries to ~/.claude/settings.json once; never touches the rest of the file.
 # An existing autoCompactWindow is kept, so `/autocompact` choices win.
 if [[ -f "$HOME/.claude/settings.json" ]]; then
-  python3 - "$HOME/.claude/settings.json" <<'PY' || print -u2 "install.sh: could not add the skill-inject hooks to Claude settings"
+  python3 - "$HOME/.claude/settings.json" <<'PY' || print -u2 "install.sh: could not add the hooks to Claude settings"
 import json, os, sys, tempfile
 p = sys.argv[1]; d = json.load(open(p)); hooks = d.setdefault("hooks", {})
 want = [
-    ("PreToolUse", "Read|Edit|Write|MultiEdit|Bash", "skill-inject --harness claude"),
-    ("SessionStart", "compact", "skill-inject --reset"),
     ("PreToolUse", "Bash", "trim-test-output"),
     ("UserPromptSubmit", "", "route-hint"),
 ]
 changed = False
+# skill-inject was removed: drop its old hooks.
+for event in list(hooks):
+    for g in hooks[event]:
+        keep = [h for h in g.get("hooks", []) if not h.get("command", "").startswith("skill-inject")]
+        if len(keep) != len(g.get("hooks", [])): g["hooks"] = keep; changed = True
+    hooks[event] = [g for g in hooks[event] if g.get("hooks")]
+    if not hooks[event]: del hooks[event]
 if "autoCompactWindow" not in d:
     d["autoCompactWindow"] = 200000
     changed = True

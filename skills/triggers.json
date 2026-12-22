@@ -1,9 +1,0 @@
-{
-  "rules": [
-    { "skills": ["go", "modern-go"], "paths": ["*.go"] },
-    { "skills": ["react", "webapps"], "paths": ["*.tsx", "*.jsx"] },
-    { "skills": ["sql"], "paths": ["*.sql", "**/migrations/**"] },
-    { "skills": ["schema"], "paths": ["*.ridl", "*.proto"] },
-    { "skills": ["pr-authoring"], "commands": ["\\bgh\\s+pr\\s+create\\b"], "block": true }
-  ]
-}
