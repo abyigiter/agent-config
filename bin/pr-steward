@@ -1,0 +1,192 @@
+#!/usr/bin/env zsh
+# PR steward: after Ship, a script watches the run's PR and wakes a cheap model only when there is work.
+#   pr-steward start <run-dir>   start the watcher: in Herdr its own unfocused tab, else in the background (log in
+#                                <run-dir>/steward/log). Run it from the run's checkout (worktree or repo).
+#   pr-steward watch <run-dir>   the watcher loop (what start runs)
+#   pr-steward stop <run-dir>    stop it at its next poll
+# Every PR_STEWARD_POLL seconds (default 300) it asks gh for the PR's state, checks and unresolved review threads.
+# No tokens are spent while CI is green or pending and no new thread is open. A finished head commit with failed
+# checks, or a new thread whose last comment is not mine, starts a round: the failed logs and threads go into a
+# task file for the steward worker (DeepSeek V4.1 Flash via Pi; a pane beside the watcher in Herdr, `pi -p`
+# elsewhere). It fixes, runs narrow checks and commits; this script then pushes (never force), posts its replies and
+# resolves the threads it fixed. A round that answered review threads with code gets a quick GPT-6.3 Astra review
+# first (role-agent reviewer, medium) and pushes only on OK. A failed check the worker calls flaky (no commit) gets
+# its failed jobs rerun once.
+# It stops (state.md steward=) when the PR is merged or closed (done), after PR_STEWARD_ROUNDS rounds
+# (default 3), on a thread too big for it (blocked: run /fix-pr-reviews), a BLOCK review, a diverged branch, or
+# after PR_STEWARD_DAYS days (default 7). It never merges, approves or force-pushes, and skips a poll while the
+# checkout has uncommitted changes or is on another branch.
+set -euo pipefail
+zmodload zsh/datetime
+here="${0:A:h}"
+die() { print -u2 "pr-steward: $*"; exit 1; }
+usage() { sed -n '/^#   pr-steward/s/^#   //p' "$0" >&2; exit 2; }
+(( $# == 2 )) || usage
+cmd="$1" dir="${2:A}"
+[[ -f "$dir/state.md" ]] || die "no run dir $dir"
+sd="$dir/steward"
+mkdir -p "$sd"
+st() { "$here/agent-state" set "$dir" "$@" >/dev/null; }
+get() { "$here/agent-state" get "$dir" "$1" 2>/dev/null || true; }
+log() { print -r -- "$(strftime '%H:%M' $EPOCHSECONDS) $*"; }
+# Stop for good: state.md steward=<state>, the reason in steward/report.md (the board shows it).
+finish() { st steward="$1"; print -r -- "$2" > "$sd/report.md"; log "$1: $2"; exit 0; }
+
+case "$cmd" in
+  stop) touch "$sd/stop"; print -r -- "pr-steward: stops at its next poll"; exit 0 ;;
+  start)
+    pr="$(get pr)"; [[ -n "$pr" ]] || die "state.md has no pr="
+    cwd="$(git rev-parse --show-toplevel)" || die "run it from the run's checkout"
+    st steward=watching steward_cwd="$cwd"
+    rm -f "$sd/stop"
+    if [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v herdr-app >/dev/null; then
+      herdr-app do tab.new --focus false --name "steward ${pr##*/}" --folder "$cwd" --argv "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
+        zsh -lc '"$1" watch "$2" 2>&1 | tee -a "$2/steward/log"; exec zsh' _ "${0:A}" "$dir")" >/dev/null
+      print -r -- "pr-steward: watching $pr in its own tab (steward ${pr##*/})"
+    else
+      ( cd "$cwd" && nohup "${0:A}" watch "$dir" >>"$sd/log" 2>&1 & ) </dev/null
+      print -r -- "pr-steward: watching $pr in the background, log $sd/log"
+    fi
+    exit 0 ;;
+  watch) ;;
+  *) usage ;;
+esac
+
+pr="$(get pr)"; cwd="$(get steward_cwd)"
+[[ -n "$pr" && -d "$cwd" ]] || die "state.md needs pr= and steward_cwd= (use pr-steward start)"
+cd "$cwd"
+poll="${PR_STEWARD_POLL:-300}" max="${PR_STEWARD_ROUNDS:-3}" until=$(( EPOCHSECONDS + ${PR_STEWARD_DAYS:-7} * 86400 ))
+round="$(get steward_round)"; round="${round:-0}"
+me="$(gh api user --jq .login)"
+touch "$sd/seen"
+log "watching $pr every ${poll}s, up to $max rounds"
+
+worker() {  # worker <prompt> <out>
+  local cmd=(pi --provider openrouter --model deepseek/deepseek-v4.1-flash-1214:nitro --thinking high --append-system-prompt "$HOME/.agents/roles/worker.md")
+  if [[ -n "${HC_TERMINAL_ID:-}" && -z "${HC_AGENT_ROLE:-}" ]]; then
+    "$here/hc-agent" steward "$1" "$2" -- "${cmd[@]}"
+  else
+    "${cmd[@]}" -p "$(<"$1")" > "$2"
+  fi
+}
+
+while :; do
+  [[ -f "$sd/stop" ]] && finish stopped "stopped by pr-steward stop"
+  (( EPOCHSECONDS < until )) || finish stopped "watched ${PR_STEWARD_DAYS:-7} days, stopped"
+  # One snapshot: PR state, head, failed and pending checks, unresolved threads not answered by me and not seen yet.
+  snap="$(gh pr view "$pr" --json state,headRefName,headRefOid,statusCheckRollup,number,url | ME="$me" SEEN="$sd/seen" python3 -c '
+import json, os, re, subprocess, sys
+p = json.load(sys.stdin)
+bad, pending = [], 0
+for c in p.get("statusCheckRollup") or []:
+    if c.get("__typename") == "StatusContext":
+        s = c.get("state")
+        if s in ("PENDING", "EXPECTED"): pending += 1
+        elif s in ("FAILURE", "ERROR"): bad.append({"name": c.get("context"), "url": c.get("targetUrl") or ""})
+    else:
+        if c.get("status") != "COMPLETED": pending += 1
+        elif c.get("conclusion") in ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"):
+            bad.append({"name": c.get("name"), "url": c.get("detailsUrl") or ""})
+owner, repo = re.match(r"https://github.com/([^/]+)/([^/]+)/", p["url"]).groups()
+q = """query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{
+  id isResolved comments(last:20){nodes{databaseId author{login} body path line url}}}}}}}"""
+out = subprocess.run(["gh", "api", "graphql", "-f", "query=" + q, "-f", "o=" + owner, "-f", "r=" + repo, "-F", "n=%d" % p["number"]],
+                     capture_output=True, text=True, check=True).stdout
+seen = set(open(os.environ["SEEN"]).read().split())
+threads = []
+for t in json.loads(out)["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]:
+    cs = t["comments"]["nodes"]
+    if t["isResolved"] or not cs or (cs[-1]["author"] or {}).get("login") == os.environ["ME"]: continue
+    key = "%s:%s" % (t["id"], cs[-1]["databaseId"])
+    if key not in seen: threads.append({"key": key, "thread": t["id"], "comments": cs})
+print(json.dumps({"state": p["state"], "branch": p["headRefName"], "sha": p["headRefOid"], "owner": owner, "repo": repo,
+                  "bad": bad, "pending": pending, "threads": threads}))
+')" || { log "gh failed, retrying next poll"; sleep "$poll"; continue; }
+  j() { print -r -- "$snap" | python3 -c "import json,sys; v=json.load(sys.stdin)$1; print(v if isinstance(v,(str,int)) else json.dumps(v))"; }
+  state="$(j '["state"]')" branch="$(j '["branch"]')" sha="$(j '["sha"]')"
+  [[ "$state" == OPEN ]] || finish done "PR is $state"
+  ci=0; (( $(j '["pending"]') == 0 && $(j '["bad"].__len__()') > 0 )) && ! grep -qx "ci:$sha" "$sd/seen" && ci=1
+  nth="$(j '["threads"].__len__()')"
+  if (( ! ci && ! nth )); then st steward=watching; sleep "$poll"; continue; fi
+  # Never touch work in progress or another branch.
+  if [[ "$(git branch --show-current)" != "$branch" ]]; then log "checkout is not on $branch, waiting"; sleep "$poll"; continue; fi
+  if [[ -n "$(git status --porcelain)" ]]; then log "checkout has uncommitted changes, waiting"; sleep "$poll"; continue; fi
+  git fetch -q origin "$branch"
+  git merge -q --ff-only "origin/$branch" 2>/dev/null || finish blocked "$branch diverged from origin; sync it by hand"
+  (( round < max )) || finish blocked "used $max rounds and the PR still has work: run /fix-pr-reviews $pr"
+  round=$(( round + 1 )); st steward="fixing $round/$max" steward_round=$round
+  r="$sd/round-$round"; mkdir -p "$r"
+  # Failed logs, one file per check, last 150 lines each.
+  : > "$r/ci.md"
+  if (( ci )); then
+    print -r -- "$snap" | python3 -c 'import json,sys; [print(b["name"] + "\t" + b["url"]) for b in json.load(sys.stdin)["bad"]]' |
+    while IFS=$'\t' read -r name url; do
+      f="${name//[^A-Za-z0-9]/-}"; f="$r/ci-${f:0:40}.log"
+      if [[ "$url" =~ 'actions/runs/[0-9]+/job/([0-9]+)' ]]; then
+        gh run view --job "${match[1]}" --log-failed 2>&1 | tail -150 > "$f" || true
+      else
+        print -r -- "No GitHub Actions log; see $url" > "$f"
+      fi
+      print -r -- "- $name: $f" >> "$r/ci.md"
+    done
+  fi
+  print -r -- "$snap" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["threads"], indent=1))' > "$r/threads.json"
+  base="$(git rev-parse HEAD)"
+  cat > "$r/task.md" <<EOF
+You are the PR steward for $pr (branch $branch) in $cwd. Round $round of $max.
+
+Failed checks on the head commit (log tail per check):
+$( [[ -s "$r/ci.md" ]] && cat "$r/ci.md" || print "none" )
+
+New review threads: $r/threads.json ($nth; each has its thread id and comments, newest last).
+
+1. Each failed check: find the cause in its log and fix it. A flaky or infra failure (runner, network, quota, timeout with no code cause) gets no change; say so.
+2. Each thread: fix it when the ask is clear and small (a few lines, no design change). Answer a question without code. Do not fix a thread that needs a design change, a large refactor or my decision: set status blocked, blocker "fix-pr-reviews: <thread and why>".
+3. Write $r/replies.json, a JSON list with one entry per thread: {"thread":"<thread id>","comment":<databaseId of its last comment>,"body":"<short reply: what you changed, or the answer>","resolve":true|false}. resolve is true only when fixed or fully answered. Write [] when there are no threads.
+4. Run only the tests for the code you changed (narrowest package/file/test name) and the formatter on changed files. Do not run the full suite, repo-wide lint or type-check, or root make targets; CI does that. Report which checks you ran.
+5. Commit your changes as one new conventional commit (never amend). Do not push and do not post on GitHub: the steward script does both.
+
+End your reply with a fenced json block: {"role":"steward","status":"ok|blocked|error","files":["<path>"],"ac":[],"blocker":"","learned":""}. blocker: why, when status is not ok. learned: one non-obvious, verified, lasting lesson a later task would otherwise get wrong, else "".
+EOF
+  log "round $round: $nth thread(s), ci=$ci"
+  worker "$r/task.md" "$r/out.md" || finish blocked "the steward worker stopped (round $round): see its pane or $r/out.md"
+  s="$("$here/role-result" "$r/out.md" status 2>/dev/null || print error)"
+  [[ "$s" == ok ]] || finish blocked "round $round: $("$here/role-result" "$r/out.md" blocker 2>/dev/null || print 'no valid result') ($r/out.md)"
+  l="$("$here/role-result" "$r/out.md" learned 2>/dev/null || true)"; [[ -z "$l" ]] || "$here/agent-state" learn "$l" >/dev/null || true
+  [[ -n "$(git status --porcelain)" ]] && finish blocked "round $round left uncommitted changes in $cwd"
+  commits="$(git rev-list --count "$base..HEAD")"
+  if (( commits > 0 && nth > 0 )); then
+    log "round $round: Astra review"
+    env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 "$here/role-agent" reviewer --level medium -p \
+      "Review \`git diff $base..HEAD\` in $cwd: fixes for the PR review threads in $r/threads.json and any failed checks in $r/ci.md. Is each fix correct and does it answer its thread? Bugs only, no style. End your reply with a fenced json block: {\"role\":\"reviewer\",\"status\":\"ok\",\"files\":[],\"ac\":[],\"blocker\":\"\",\"learned\":\"\",\"verdict\":\"OK|OK with notes|BLOCK\"}." \
+      > "$r/review.md" 2>"$r/review.err" || true
+    v="$("$here/role-result" "$r/review.md" verdict 2>/dev/null || print none)"
+    [[ "$v" == OK* ]] || finish blocked "round $round: review verdict $v, nothing pushed ($r/review.md)"
+  fi
+  if (( commits > 0 )); then
+    git push -q origin "HEAD:$branch" || finish blocked "push failed (round $round); the commit is local"
+  elif (( ci )); then
+    print -r -- "$snap" | python3 -c 'import json,re,sys; [print(m.group(1)) for b in json.load(sys.stdin)["bad"] for m in [re.search(r"actions/runs/(\d+)", b["url"])] if m]' |
+      sort -u | while read -r id; do gh run rerun "$id" --failed >/dev/null 2>&1 || true; done
+    log "round $round: no code cause, failed jobs rerun once"
+  fi
+  (( ci )) && print -r -- "ci:$sha" >> "$sd/seen"
+  # Replies and resolves, then mark every thread of this round seen.
+  OWNER="$(j '["owner"]')" REPO="$(j '["repo"]')" N="${pr##*/}" python3 - "$r/replies.json" "$r/threads.json" "$sd/seen" <<'EOF' || log "posting replies failed: $r/replies.json"
+import json, os, subprocess, sys
+try: replies = json.load(open(sys.argv[1]))
+except (OSError, ValueError): replies = []
+for x in replies:
+    if x.get("body"):
+        subprocess.run(["gh", "api", "-X", "POST", "repos/%s/%s/pulls/%s/comments/%s/replies" % (os.environ["OWNER"], os.environ["REPO"], os.environ["N"], x["comment"]),
+                        "-f", "body=" + x["body"]], check=True, capture_output=True)
+    if x.get("resolve"):
+        subprocess.run(["gh", "api", "graphql", "-f", "query=mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{id}}}",
+                        "-f", "t=" + x["thread"]], check=True, capture_output=True)
+with open(sys.argv[3], "a") as f:
+    for t in json.load(open(sys.argv[2])): f.write(t["key"] + "\n")
+EOF
+  st steward=watching
+  log "round $round done: $commits commit(s) pushed"
+  sleep "$poll"
+done

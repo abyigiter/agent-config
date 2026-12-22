@@ -17,10 +17,10 @@ const ago = (ms) => {
   const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
   return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
 };
-const group = (r) => (r.status === "blocked" ? "blocked" : r.status === "running" ? "running" : "finished");
+const group = (r) => (r.status === "blocked" || r.steward === "blocked" ? "blocked" : r.status === "running" ? "running" : "finished");
 const color = (r, t) => ({ blocked: t.blocked, running: t.working, done: GREEN, failed: t.blocked }[r.status] ?? t.idle);
 const facts = (r) => [r.repo, r.workflow, r.step && `step ${r.step}`, r.tier && r.tier !== "1" && `tier ${r.tier}`,
-  r.round && `round ${r.round}`, r.replan && r.replan !== "0" && "replanned"].filter(Boolean).join(" · ");
+  r.round && `round ${r.round}`, r.replan && r.replan !== "0" && "replanned", r.steward && `steward ${r.steward}`].filter(Boolean).join(" · ");
 // Runs the queue of a repo in a new tab, so its output stays visible.
 const runQueue = (dir, repo) => run("tab.new", { name: `queue ${repo}`.slice(0, 40), folder: dir, argv: ["zsh", "-lc", "agent-queue run; exec zsh"] });
 

@@ -1,5 +1,5 @@
 ---
-description: Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (DeepSeek Flash Nitro) confirms the cause, proves it with a failing test, then fixes it. `ship`: commit, push, PR; `resume`
+description: Scout traces the symptom, planner ranks root-cause hypotheses with a check each, worker (DeepSeek Flash Nitro) confirms the cause, proves it with a failing test, then fixes it. ships by default (commit, push, PR, PR steward), `noship` stops before the commit; `resume`
 ---
 Follow `~/.claude/commands/debug.md` exactly, reading `$ARGUMENTS` there as: $@
 
