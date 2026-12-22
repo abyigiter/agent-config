@@ -1,29 +1,32 @@
 #!/usr/bin/env bash
-# Tests for bin/hc-agent with a fake hc, herdr-app and hc-grid on PATH. Needs zsh and python3.
+# Tests for bin/hc-agent with a fake hc and herdr-app on PATH. Needs zsh and python3.
 # shellcheck disable=SC2034  # rc and start are read in the eval strings of check
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 F="$(mktemp -d)"; trap 'rm -rf "$F"' EXIT
 mkdir "$F/bin"
 
-# Fake terminals live in $F/t/<id>/{state,status,labels,pane}; every call that changes something is logged to $F/log.
+# Fake terminals live in $F/t/<id>/{state,status,labels,parent}; every call that changes something is logged to $F/log.
 cat >"$F/bin/hc" <<'EOF'
 #!/usr/bin/env bash
 cmd="$1"; shift; d="$FAKE/t/${1:-}"
 case "$cmd" in
   get) st=null; [[ -f "$d/status" ]] && st="{\"state\":\"$(<"$d/status")\"}"
-       printf '{"state":"%s","status":%s,"labels":{%s},"created_ms":1}\n' "$(<"$d/state")" "$st" "$(paste -sd, "$d/labels")" ;;
+       par=null; [[ -f "$d/parent" ]] && par="\"$(<"$d/parent")\""
+       printf '{"state":"%s","status":%s,"labels":{%s},"parent":%s,"created_ms":1}\n' "$(<"$d/state")" "$st" "$(paste -sd, "$d/labels")" "$par" ;;
+  ls) ts=""; for t in "$FAKE"/t/*; do [[ "$(<"$t/state")" == live ]] && ts+="{\"address\":\"$(basename "$t")\"},"; done
+      echo "{\"terminals\":[${ts%,}]}" ;;
   label) echo "\"${2%%=*}\":\"${2#*=}\"" >>"$d/labels" ;;
   kill) echo finished >"$d/state"; echo "kill $1" >>"$FAKE/log" ;;
   read) echo "FAKE SCREEN $1" ;;
-  send) echo "send $1" >>"$FAKE/log" ;;
-  run) # hc run --bg --parent P --no-notify --outlive-parent --label K=V -- zsh -c SCRIPT _ ROLE OUT ...: a hidden child, no pane yet
+  send) echo "send $1" >>"$FAKE/log"; printf "report text reused\nBlocked: none\n" >"$FAKE/out.md" ;;
+  run) # hc run --bg --parent P --no-notify --outlive-parent --label K=V -- zsh -c SCRIPT _ ROLE OUT ...: a helper with no pane
        echo "run $*" >>"$FAKE/log"
        argv=("$@"); for i in "${!argv[@]}"; do [[ "${argv[$i]}" == -- ]] && break; done
        role="${argv[$((i + 5))]}"; out="${argv[$((i + 6))]}"
        n=$(( $(ls "$FAKE/t" | wc -l) + 1 )); id="t$n"
        mode="$FAKE_MODE"; [[ -f "$FAKE/mode.$role" ]] && mode="$(<"$FAKE/mode.$role")"
-       mkdir "$FAKE/t/$id"; echo live >"$FAKE/t/$id/state"; echo working >"$FAKE/t/$id/status"; echo "role=$role" >"$FAKE/t/$id/role"; : >"$FAKE/t/$id/labels"
+       mkdir "$FAKE/t/$id"; echo live >"$FAKE/t/$id/state"; echo working >"$FAKE/t/$id/status"; echo "\"hc-agent.role\":\"$role\"" >"$FAKE/t/$id/labels"; echo "$3" >"$FAKE/t/$id/parent"
        ( sleep 0.5
          case "$mode" in
            report) printf 'report text %s\nBlocked: none\n' "$role" >"$out"; echo done >"$FAKE/t/$id/status" ;;
@@ -43,29 +46,15 @@ EOF
 cat >"$F/bin/herdr-app" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-  ls) ts=""
-      for d in "$FAKE"/t/*; do
-        [[ "$(<"$d/state")" == live && -f "$d/pane" ]] && ts+="{\"terminal\":\"$(basename "$d")\",\"pane\":\"$(<"$d/pane")\"},"
-      done
-      echo "{\"spaces\":[{\"tabs\":[{\"id\":\"tab1\",\"terminals\":[${ts%,}]}]}]}" ;;
-  do) exit 0 ;;
-esac
-EOF
-cat >"$F/bin/hc-grid" <<'EOF'
-#!/usr/bin/env bash
-case "$1" in
-  slot) echo "t1 right" ;;
-  place) echo "place $2 $3 $4" >>"$FAKE/log"
-         [[ ! -f "$FAKE/place-fails" ]] || exit 1
-         echo "p${2#t}" >"$FAKE/t/$2/pane"; echo "p${2#t}" ;;  # the terminal gets its pane
-  *) echo "grid $1" >>"$FAKE/log" ;;
+  ls) echo '{"spaces":[]}' ;;
+  do) echo "app $*" >>"$FAKE/log" ;;
 esac
 EOF
 chmod +x "$F"/bin/*
 
 reset() {
-  rm -rf "$F/t" "$F/out.md" "$F/events.pid" "$F"/hc-agent-*.lock "$F"/mode.* "$F/place-fails"; mkdir -p "$F/t/t1"; : >"$F/log"
-  echo live >"$F/t/t1/state"; echo p1 >"$F/t/t1/pane"; echo '"herdr.tab":"tab1"' >"$F/t/t1/labels"
+  rm -rf "$F/t" "$F/out.md" "$F/events.pid" "$F"/mode.*; mkdir -p "$F/t/t1"; : >"$F/log"
+  echo live >"$F/t/t1/state"; : >"$F/t/t1/labels"
   echo task >"$F/prompt.md"
 }
 # run <mode> <role>: fake agent behaviour (report|block|die), then hc-agent <role>; sets rc and orphans
@@ -90,21 +79,21 @@ count() { grep -c "$1" "$F/log" || true; }
 
 reset; run block worker
 check "blocked during wait: exit 4 with the screen" '[[ $rc == 4 ]] && grep -q "FAKE SCREEN t2" "$F/stderr"'
-check "blocked pane is neither sent anything nor closed" '[[ $(count "^send") == 0 && $(count "^kill") == 0 ]]'
+check "blocked role is neither sent anything nor closed" '[[ $(count "^send") == 0 && $(count "^kill") == 0 ]]'
 check "no hc events process left after exit 4" '[[ -s "$F/events.pid" && $orphans == 0 ]]'
 
-reset; mkdir "$F/t/t2"; echo live >"$F/t/t2/state"; echo blocked >"$F/t/t2/status"; echo p2 >"$F/t/t2/pane"; echo '"hc-agent.role":"worker"' >"$F/t/t2/labels"
+reset; mkdir "$F/t/t2"; echo live >"$F/t/t2/state"; echo blocked >"$F/t/t2/status"; echo t1 >"$F/t/t2/parent"; echo '"hc-agent.role":"worker"' >"$F/t/t2/labels"
 run report worker
-check "reuse of a blocked pane: exit 4, not 9, nothing sent" '[[ $rc == 4 && $(count "^send") == 0 ]]'
+check "reuse of a blocked role: exit 4, not 9, nothing sent" '[[ $rc == 4 && $(count "^send") == 0 ]]'
 
 for role in scout planner planner-opus; do
   reset; run report "$role"
-  check "$role: pane closed and regridded after its report" '[[ $rc == 0 && $(count "^kill t2") == 1 && $(count "^grid fit") == 2 ]] && grep -q "report text" "$F/stdout"'
+  check "$role: ended after its report" '[[ $rc == 0 && $(count "^kill t2") == 1 ]] && grep -q "report text" "$F/stdout"'
 done
 check "no hc events process left after a report" '[[ -s "$F/events.pid" && $orphans == 0 ]]'
 for role in worker worker-glm reviewer; do
   reset; run report "$role"
-  check "$role: pane kept after its report" '[[ $rc == 0 && $(count "^kill") == 0 ]] && grep -q "report text" "$F/stdout"'
+  check "$role: kept running after its report" '[[ $rc == 0 && $(count "^kill") == 0 ]] && grep -q "report text" "$F/stdout"'
 done
 reset; start=$SECONDS; run report worker
 check "a status event wakes it, not the 30s tick" '[[ $rc == 0 ]] && (( SECONDS - start < 10 ))'
@@ -115,10 +104,6 @@ check "terminal dying mid-stream: exit 1 with its screen, no stream left" '[[ $r
 
 reset; HC_AGENT_CLOSE_DONE=reviewer run report reviewer
 check "HC_AGENT_CLOSE_DONE overrides the list" '[[ $rc == 0 && $(count "^kill t2") == 1 ]]'
-
-reset; mkdir "$F/hc-agent-t1.lock"; touch -t 200001010000 "$F/hc-agent-t1.lock"
-start=$SECONDS; run report worker
-check "stale placement lock is removed, not waited out" '[[ $rc == 0 ]] && (( SECONDS - start < 20 ))'
 
 reset; start=$SECONDS
 hca --no-wait scout-a prompt.md a.md -- true; h1="$(<"$F/stdout")"
@@ -136,8 +121,26 @@ check "--no-wait outside Herdr exits 3 at once, no handle" '[[ $rc == 3 ]]'
 
 reset; run report scout
 check "role is a helper of the caller: --parent, --no-notify, --outlive-parent" '[[ $(count "^run .*--parent t1 --no-notify --outlive-parent --label hc-agent.role=scout --") == 1 ]]'
-check "role gets its pane from hc-grid place, beside the slot's terminal" '[[ $(count "^place t2 p1 right$") == 1 ]]'
-reset; touch "$F/place-fails"; run report worker
-check "placement failure: exit 1, the hidden helper is killed" '[[ $rc == 1 && $(count "^kill t2") == 1 ]]'
+check "no pane, no window: no herdr-app command" '[[ $(count "^app") == 0 ]]'
+
+reset; run report worker; run report worker
+check "second call reuses the same helper" '[[ $rc == 0 && $(count "^run ") == 1 && $(count "^send t2") == 1 ]]'
+reset; echo t9 >"$F/t/t1/parent"; mkdir "$F/t/t2"; echo live >"$F/t/t2/state"; echo idle >"$F/t/t2/status"; echo t9 >"$F/t/t2/parent"; echo '"hc-agent.role":"worker"' >"$F/t/t2/labels"
+run report worker
+check "another terminal's helper with the same role is not reused" '[[ $rc == 0 && $(count "^run ") == 1 && $(count "^send t2") == 0 ]]'
+reset; run report worker; (cd "$F" && PATH="$F/bin:$PATH" FAKE="$F" FAKE_MODE=report FAKE_EVENTS='' TMPDIR="$F" HC_TERMINAL_ID=t1 HC_AGENT_POLL=30 \
+  zsh "$here/bin/hc-agent" --fresh worker prompt.md out.md -- true) >"$F/stdout" 2>"$F/stderr" || true
+check "--fresh ends the old helper and starts a new one" '[[ $(count "^kill t2") == 1 && $(count "^run ") == 2 ]]'
+hca close worker
+check "close ends the role" '[[ $rc == 0 && $(count "^kill t3") == 1 ]]'
+
+reset; hca term app-x -- sleep 1
+check "term starts a named helper of the main session" '[[ $rc == 0 && $(<"$F/stdout") == app-x && $(count "^run --bg --parent t1 .*--name app-x .*-- sleep 1") == 1 ]]'
+reset; rc=0
+(cd "$F" && PATH="$F/bin:$PATH" FAKE="$F" FAKE_MODE=report TMPDIR="$F" HC_TERMINAL_ID=t5 HC_AGENT_ROLE=verifier HC_AGENT_MAIN=t1 \
+  zsh "$here/bin/hc-agent" term app-x -- sleep 1) >"$F/stdout" 2>"$F/stderr" || rc=$?
+check "term inside a role lands under the main session" '[[ $rc == 0 && $(count "^run --bg --parent t1 ") == 1 ]]'
+reset; mkdir "$F/t/app-x"; echo live >"$F/t/app-x/state"; : >"$F/t/app-x/labels"; hca term app-x -- sleep 1
+check "term reuses a live terminal with that name" '[[ $rc == 0 && $(<"$F/stdout") == app-x && $(count "^run ") == 0 ]]'
 
 exit "$fails"

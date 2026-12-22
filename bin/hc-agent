@@ -1,27 +1,25 @@
 #!/usr/bin/env zsh
-# Run an agent role as a live pane in the caller's Herdr tab and block until it
-# writes its report, then print the report. The pane stays open: the next call
-# with the same role sends the new task into that pane, keeping its context.
-#   hc-agent [--fresh] [--place right|down] [--of <terminal>] <role> <prompt-file> <out-file> -- <agent cmd...>
+# Run an agent role as a helper of the caller's Herdr terminal and block until it writes its report,
+# then print the report. The helper has no pane: the agents list shows it under the main session, and a
+# click there opens it in Herdr's floating window (keep / close). It stays running: the next call with
+# the same role sends the new task into it, keeping its context.
+#   hc-agent [--fresh] <role> <prompt-file> <out-file> -- <agent cmd...>
 #   hc-agent close <role>... | --all
+#   hc-agent term <name> -- <cmd...>   a dev server or watcher as a helper of the main session (no pane), reused by name
 #   hc-agent --no-wait [flags] <role> <prompt-file> <out-file> -- <agent cmd...>   start it in the background, print a handle
 #   hc-agent wait <handle>...   wait for those roles: print each report, exit 4 if any is blocked, else the first failure, else 0
-# --no-wait runs this same script in the background, so placement, events and exit codes are unchanged; a parallel
+# --no-wait runs this same script in the background, so events and exit codes are unchanged; a parallel
 #   fan-out (scouts, council) is several --no-wait calls and one wait.
-# --fresh: close this tab's pane for <role> first and start a new one.
-# Each role is a child of the caller's terminal (hc run --parent), so Herdr lists it under the main session in the
-#   agents list; Settings > Look > Helpers: Folded hides it there. It still has its own pane in this tab.
-# Layout (bin/hc-grid): a row-major grid, caller top-left: 2x2 up to 4 panes, 3 columns
-#   at 5-9, 4 at 10-16, sizes evened out. Regrids only while the tab is on screen.
-#   --of/--place override.
-# Exit 3: not inside the Herdr app, or called from inside an hc-agent pane
-#   (HC_AGENT_ROLE set: no nested panes); callers fall back to subagents.
+# --fresh: end the caller's live helper for <role> first and start a new one.
+# A role is found by parent (the caller's terminal) and its hc-agent.role label, whether or not it has a pane.
+# Exit 3: not inside the Herdr app, or called from inside an hc-agent role
+#   (HC_AGENT_ROLE set: no nested roles); callers fall back to subagents.
 # Exit 4: the agent is blocked (a question or permission prompt) or errored. Its screen is printed,
-#   the pane stays open: answer it there, then call again. It is never sent a task or reminder.
+#   the helper stays running: open it from the agents list and answer it, then call again. It is never sent a task or reminder.
 # HC_AGENT_TIMEOUT: seconds to wait before handing back to the caller (default 3600; exit 124, the agent keeps
 # running). Agents are never told about it: a deadline makes them rush and cut corners.
-# HC_AGENT_CLOSE_DONE: roles whose pane closes after their report (default "scout planner", and
-#   scout-* / planner-* for councils). Workers, reviewer and the rest stay open for fix rounds and steering.
+# HC_AGENT_CLOSE_DONE: roles that end after their report (default "scout planner", and
+#   scout-* / planner-* for councils). Workers, reviewer and the rest stay running for fix rounds and steering.
 # HC_AGENT_POLL: longest wait between checks of the report file (default 30). The wait itself ends on
 #   an hc status event, so a report, a blocker or an exit is seen at once; the file write emits no event.
 # The report ends with "Blocked: none|<reason>"; a real blocker is echoed to stderr.
@@ -46,49 +44,47 @@ if [[ "${1:-}" == wait ]]; then
 fi
 
 [[ -n "${HC_TERMINAL_ID:-}" ]] || { print -u2 "hc-agent: not in Herdr"; exit 3; }
-[[ -z "${HC_AGENT_ROLE:-}" ]] || { print -u2 "hc-agent: inside the $HC_AGENT_ROLE pane, no nested panes"; exit 3; }
+# The main session: roles get it as HC_AGENT_MAIN, so terminals they start land under the main session too.
+main="${HC_AGENT_MAIN:-$HC_TERMINAL_ID}"
+
+# hc-agent term <name> -- <cmd...>: a long-running terminal (dev server, watcher, log tail) as a helper of the
+# main session, no pane, like a role. Allowed inside a role. A live terminal with that name is reused.
+if [[ "${1:-}" == term ]]; then
+  [[ $# -ge 4 && "$3" == -- ]] || { print -u2 "usage: hc-agent term <name> -- <cmd...>"; exit 2; }
+  name=$2; shift 3
+  if [[ "$(hc get "$name" --json 2>/dev/null | python3 -c 'import sys, json; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null)" == live ]]; then
+    print -u2 "hc-agent: $name is already running, reused"; print -r -- "$name"; exit 0
+  fi
+  hc run --bg --parent "$main" --no-notify --outlive-parent --name "$name" --label "hc-agent.role=$name" -- "$@" >/dev/null
+  print -u2 "hc-agent: $name started as a helper of $main; open it from the agents list, end it with hc kill $name"
+  print -r -- "$name"; exit 0
+fi
+
+[[ -z "${HC_AGENT_ROLE:-}" ]] || { print -u2 "hc-agent: inside the $HC_AGENT_ROLE role, no nested roles"; exit 3; }
 
 # Agents that report status (pi, claude, agy) can be waited on; others (cursor-agent) cannot.
 reports() { hc get "$1" --json | python3 -c 'import sys, json; sys.exit(0 if (json.load(sys.stdin).get("status") or {}).get("state") else 1)'; }
 
 label() { hc get "$1" --json | K="$2" python3 -c 'import os, sys, json; d = json.load(sys.stdin); print(d["labels"].get(os.environ["K"], "") if d["state"] == "live" else "")'; }
 
-# Parallel callers (council) would count the same panes and split the same spot: serialize placement per tab.
-# A lock older than 2 minutes belongs to a killed hc-agent: remove it.
-lock="${TMPDIR:-/tmp}/hc-agent-$HC_TERMINAL_ID.lock"
-held=0 evpid=
-# Not inside a function: zsh runs a function's EXIT trap when it returns. Also stops the hc events stream.
-trap '[[ -z "$evpid" ]] || kill "$evpid" 2>/dev/null; (( held )) && rmdir "$lock" 2>/dev/null; true' EXIT
+evpid=
+# Not inside a function: zsh runs a function's EXIT trap when it returns. Stops the hc events stream.
+trap '[[ -z "$evpid" ]] || kill "$evpid" 2>/dev/null; true' EXIT
 trap 'exit 143' TERM INT HUP
-take_lock() {
-  for _ in {1..120}; do
-    mkdir "$lock" 2>/dev/null && { held=1; return; }
-    [[ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]] && rmdir "$lock" 2>/dev/null
-    sleep 0.5
-  done
-  true
-}
-free_lock() { rmdir "$lock" 2>/dev/null; held=0; true; }
 
 # Status comes from the agent's OSC reports to hc; agents that don't report fall back to the timeout.
 status() { hc get "${1:-$t}" --json | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["state"], (d.get("status") or {}).get("state") or "none")'; }
 # blocked/error: a person is needed. Show the screen and stop; typing anything would answer its dialog.
 needs_you() {
   print -u2 "hc-agent: $role is $1 ($t) and needs you. Last screen:"; hc read "$t" | tail -40 >&2
-  print -u2 "hc-agent: answer it in the pane or with hc attach $t, then call again"; exit 4
+  print -u2 "hc-agent: open $t from the agents list (or hc attach $t), answer it, then call again"; exit 4
 }
 check_stuck() { local s a; read -r s a <<<"$(status)"; [[ "$a" != (blocked|error) ]] || needs_you "$a"; }
-# Close a finished role's pane (HC_AGENT_CLOSE_DONE) and regrid, so its slot is not left empty.
+# End a finished role (HC_AGENT_CLOSE_DONE).
 close_done() {
   local r; for r in ${=HC_AGENT_CLOSE_DONE:-scout planner}; do [[ "$role" == "$r" || "$role" == "$r"-* ]] && break; r=""; done
   [[ -n "$r" ]] || return 0
   hc kill "$t" >/dev/null 2>&1 || true
-  regrid "$t"
-}
-# Wait until the killed terminal $1 is gone (kill is async), then regrid so no slot is left empty.
-regrid() {
-  for _ in {1..10}; do [[ -n "${1:-}" && "$(status "$1" 2>/dev/null)" == live* ]] || break; sleep 0.3; done
-  take_lock; hc-grid fit || print -u2 "hc-agent: regrid failed, layout left as is"; free_lock
 }
 
 zmodload zsh/datetime
@@ -103,44 +99,46 @@ wake() {
   done
 }
 
-# "<terminal> <role>" for every live hc-agent pane in the caller's tab.
-role_panes() {
-  local tab="$(label "$HC_TERMINAL_ID" herdr.tab)" t
-  for t in $(herdr-app ls | TAB="$tab" python3 -c '
-import os, sys, json
-for s in json.load(sys.stdin)["spaces"]:
-    for t in s["tabs"]:
-        if t["id"] == os.environ["TAB"]:
-            print("\n".join(x["terminal"] for x in t["terminals"] if x.get("pane")))'); do
-    local r="$(label "$t" hc-agent.role)"
-    [[ -n "$r" ]] && print "$t $r"
+# "<terminal> <role>" for every live hc-agent helper of the caller's terminal, with or without a pane.
+role_terms() {
+  hc ls --json | P="$main" python3 -c '
+import os, sys, json, subprocess
+for x in json.load(sys.stdin)["terminals"]:
+    r = subprocess.run(["hc", "get", x["address"], "--json"], capture_output=True, text=True)
+    try: d = json.loads(r.stdout)
+    except ValueError: continue
+    role = (d.get("labels") or {}).get("hc-agent.role")
+    if role and d.get("parent") == os.environ["P"] and d.get("state") == "live": print(x["address"], role)'
+}
+
+# kill is async: wait until each one is gone, so a --fresh start does not find and reuse it.
+close_role() {
+  local t r
+  role_terms | while read -r t r; do
+    [[ "$1" == --all || "$r" == "$1" ]] || continue
+    hc kill "$t" >/dev/null 2>&1 || true
+    for _ in {1..10}; do [[ "$(status "$t" 2>/dev/null)" == live* ]] || break; sleep 0.3; done
   done
   true
 }
 
-close_role() { role_panes | while read -r t r; do [[ "$1" == --all || "$r" == "$1" ]] && hc kill "$t" >/dev/null 2>&1; done; true; }
-
 if [[ "${1:-}" == close ]]; then
   shift; (( $# )) || { print -u2 "usage: hc-agent close <role>... | --all"; exit 2; }
   for r in "$@"; do close_role "$r"; done
-  sleep 1; regrid
   exit 0
 fi
 
-all=("$@") nowait=0 fresh=0 place="" of="$HC_TERMINAL_ID"
+all=("$@") nowait=0 fresh=0
 while [[ "${1:-}" == --* && "$1" != "--" ]]; do
   case "$1" in
     --fresh) fresh=1; shift ;;
     --no-wait) nowait=1; shift ;;
-    --place) place="$2"; shift 2 ;;
-    --of) of="$2"; shift 2 ;;
     *) print -u2 "hc-agent: unknown flag $1"; exit 2 ;;
   esac
 done
-(( $# >= 5 )) && [[ "$4" == "--" ]] || { print -u2 "usage: hc-agent [--fresh] [--place right|down] [--of <t>] <role> <prompt-file> <out-file> -- <cmd...>"; exit 2; }
+(( $# >= 5 )) && [[ "$4" == "--" ]] || { print -u2 "usage: hc-agent [--fresh] [--no-wait] <role> <prompt-file> <out-file> -- <cmd...>"; exit 2; }
 role="$1" prompt_file="$2" out="${3:A}"; shift 4
 [[ "$role" =~ '^[a-z][a-z0-9_-]{0,31}$' ]] || { print -u2 "hc-agent: role is lowercase letters, digits, - and _"; exit 2; }
-[[ -z "$place" || "$place" == (right|down) ]] || { print -u2 "hc-agent: --place is right or down"; exit 2; }
 [[ -f "$prompt_file" ]] || { print -u2 "hc-agent: no prompt file $prompt_file"; exit 2; }
 herdr-app ls >/dev/null 2>&1 || { print -u2 "hc-agent: Herdr app not running"; exit 3; }
 
@@ -160,8 +158,8 @@ When you are done, write your complete final report to $out (overwrite it). The 
 rm -f "$out"
 
 (( fresh )) && close_role "$role"
-# No early `exit` in awk: under pipefail, role_panes would die of SIGPIPE (exit 141) when more panes follow.
-t="$(role_panes | awk -v r="$role" '$2 == r && !f { print $1; f=1 }')"
+# No early `exit` in awk: under pipefail, role_terms would die of SIGPIPE (exit 141) when more roles follow.
+t="$(role_terms | awk -v r="$role" '$2 == r && !f { print $1; f=1 }')"
 
 if [[ -n "$t" ]]; then
   # Reuse: let it finish whatever it is doing, then hand it the next task.
@@ -171,38 +169,20 @@ if [[ -n "$t" ]]; then
   hc send "$t" "$prompt" >/dev/null || { print -u2 "hc-agent: could not send the task to $t. Last screen:"; hc read "$t" | tail -40 >&2; exit 1; }
   print -u2 "hc-agent: $role reused ($t)"
 else
-  take_lock
-  if [[ -z "$place" && "$of" == "$HC_TERMINAL_ID" ]]; then
-    # Grid slot from hc-grid: row-major, caller top-left, agents oldest first.
-    read -r of place <<<"$(hc-grid slot)"; grid=1
-  fi
-  [[ -n "$place" ]] || place=right
-  pane="$(herdr-app ls | OF="$of" python3 -c '
-import os, sys, json
-for s in json.load(sys.stdin)["spaces"]:
-    for t in s["tabs"]:
-        for x in t["terminals"]:
-            if x["terminal"] == os.environ["OF"] and x.get("pane"): print(x["pane"])
-')"
-  [[ -n "$pane" ]] || { print -u2 "hc-agent: Herdr app not showing $of"; exit 3; }
-
-  # hc run starts it as a helper of the main session (--parent), without a pane; hc-grid place gives it one at the slot.
+  # hc run starts it as a helper of the main session (--parent), without a pane: open it from the agents list.
   # --no-notify: this script reads the report itself, so Herdr must not type notes into the main session.
-  # --outlive-parent: like the old pane.split panes, it stays when the main session ends, for steering and post-mortems.
-  # HC_AGENT_ROLE marks the pane so workflows run inside it don't open more panes.
+  # --outlive-parent: it stays when the main session ends, for steering and post-mortems.
+  # HC_AGENT_ROLE marks the helper so workflows run inside it don't start more roles.
   # HC_AGENT_OUT is for agents that cannot write files themselves (role-agent's codex saves its final message there).
-  # --name (pi and claude) sets the terminal title, which the Herdr sidebar shows.
-  t="$(hc run --bg --parent "$HC_TERMINAL_ID" --no-notify --outlive-parent --label "hc-agent.role=$role" -- \
-    zsh -c 'export HC_AGENT_ROLE="$1" HC_AGENT_OUT="$2" && shift 2 && exec "$@"' _ "$role" "$out" "$@" --name "$role" -- "$prompt" \
+  # --name (pi and claude) sets the terminal title, which the Herdr sidebar shows. Bare codex rejects it and exits.
+  typeset -a name_args=(--name "$role")
+  [[ "${1:t}" == codex ]] && name_args=()
+  t="$(hc run --bg --parent "$main" --no-notify --outlive-parent --label "hc-agent.role=$role" -- \
+    zsh -c 'export HC_AGENT_ROLE="$1" HC_AGENT_OUT="$2" HC_AGENT_MAIN="$3" && shift 3 && exec "$@"' _ "$role" "$out" "$main" "$@" "${name_args[@]}" -- "$prompt" \
     | python3 -c 'import sys, json; print(json.load(sys.stdin)["address"])')"
-  new_pane="$(hc-grid place "$t" "$pane" "$place")" || { hc kill "$t" >/dev/null 2>&1; print -u2 "hc-agent: could not give $t a pane"; exit 1; }
-  herdr-app do pane.rename "{\"pane\":\"$new_pane\",\"name\":\"$role\"}" >/dev/null 2>&1 || true
-  # Regrid (3 columns at 5 panes, 4 at 10) and even out sizes; only when this tab is on screen.
-  (( ${grid:-0} )) && { hc-grid fit || print -u2 "hc-agent: regrid failed, layout left as placed"; }
-  free_lock
-  print -u2 "hc-agent: $role started as $t, $place of $of"
+  print -u2 "hc-agent: $role started as $t, a helper of $main"
 fi
-print -u2 "hc-agent: steer it in its pane or with hc attach $t; close with hc-agent close $role"
+print -u2 "hc-agent: open it from the agents list or hc attach $t; end it with hc-agent close $role"
 started=$SECONDS
 
 # Subscribe before the first status read, so no change falls between the two.
@@ -243,7 +223,7 @@ kill "$evpid" 2>/dev/null || true; evpid=
 
 # Let it finish the turn that wrote the file so the next send lands on an idle prompt.
 reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
-# A report without its result block (Role result in workflow-panes.md): ask the same pane once to add it.
+# A report without its result block (Role result in workflow-panes.md): ask the same helper once to add it.
 if [[ "$prompt" == *'fenced json block'* ]] && command -v role-result >/dev/null && ! why="$(role-result "$out" 2>&1 >/dev/null)"; then
   m="$(stat -f %m "$out")"
   hc send "$t" "Your report $out has no valid result block (${why#role-result: }). Append the fenced json block your task asked for to the end of $out now; keep the rest of the file." >/dev/null \

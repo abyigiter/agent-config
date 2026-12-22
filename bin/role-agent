@@ -8,7 +8,7 @@
 # Chains: planner codex agy cursor pi; reviewer and worker agy cursor pi (worker's pi model: DeepSeek V4 Pro).
 # worker on agy skips permission prompts (CC Safety Net still blocks destructive commands) instead of the
 # read-only allow list; on pi it also gets edit.
-#   role-agent <role> [--level low|medium|high|xhigh] [--name <n>] [-- <task>]   interactive pane (hc-agent)
+#   role-agent <role> [--level low|medium|high|xhigh] [--name <n>] [-- <task>]   interactive, as an hc-agent helper
 #   role-agent <role> [--level ...] -p <task>                                    one shot; on failure tries the next backend
 # ROLE_AGENT_BACKEND="<b> [<b>...]" sets the chain; one backend is forced, without the quota check.
 # ROLE_AGENT_OR_MODEL overrides the pi model (council seats use it to fall back to a model not already seated).
@@ -16,7 +16,7 @@
 # The role prompt (~/.claude/agents/<role>.md, minus frontmatter) goes before the task on codex, agy and
 # cursor (no system-prompt flag); pi gets it as --append-system-prompt. agy, cursor and pi can run shell
 # commands, same reach as the Pi roles always had; the role prompt forbids edits. codex runs in its
-# read-only sandbox and cannot write files: its final message is the report (pane mode needs
+# read-only sandbox and cannot write files: its final message is the report (hc-agent mode needs
 # HC_AGENT_OUT from hc-agent, else codex is skipped).
 set -euo pipefail
 
@@ -70,8 +70,8 @@ cursor_ok() {
 # No quota probe for codex (a probe costs a request): the real run failing moves on to the next backend.
 codex_ok() { command -v codex >/dev/null && [[ "$mode" == p || -n "${HC_AGENT_OUT:-}" ]]; }
 
-run_codex() {  # final message to stdout (-p) or atomically to $HC_AGENT_OUT (pane)
-  [[ "$mode" == p || -n "${HC_AGENT_OUT:-}" ]] || { print -u2 "role-agent: codex in a pane needs HC_AGENT_OUT (start it with hc-agent)"; return 1; }
+run_codex() {  # final message to stdout (-p) or atomically to $HC_AGENT_OUT (hc-agent)
+  [[ "$mode" == p || -n "${HC_AGENT_OUT:-}" ]] || { print -u2 "role-agent: codex under hc-agent needs HC_AGENT_OUT (start it with hc-agent)"; return 1; }
   local f; f="$(mktemp "${TMPDIR:-/tmp}/role-agent-codex.XXXXXX")"
   local p="$prompt
 
@@ -85,20 +85,19 @@ You run in a read-only sandbox and cannot write files, including any report file
     (( ok )) && tail -5 "$f.log" >&2
     rm -f "$f.log"
   else
-    # Keep the pane open so the run can be read. Relabel it first (before the report lands, so
-    # hc-agent never sees it free): a pane sitting at a prompt must not be sent the next task.
+    # One-shot: the helper ends after the report (hc-agent handles that). Relabel it first (before the
+    # report lands, so hc-agent never sees it free) so it is never sent the next task.
     if "${c[@]}" </dev/null && [[ -s "$f" ]]; then
       hc label "$HC_TERMINAL_ID" "hc-agent.role=$name-done" >/dev/null 2>&1 || true
       mv "$f" "$HC_AGENT_OUT" && ok=0
-      print "\n--- report saved to $HC_AGENT_OUT. Pane kept for reading; Enter closes it. ---"
-      read -r _ || true
+      print "\n--- report saved to $HC_AGENT_OUT ---"
     fi
   fi
   rm -f "$f"
   return $ok
 }
 
-run() {  # run <backend>: exec in pane mode (codex returns, to allow fallback), return the exit code in -p mode
+run() {  # run <backend>: exec under hc-agent (codex returns, to allow fallback), return the exit code in -p mode
   local b="$1"
   print -u2 "role-agent: $role on $b"
   case "$b" in

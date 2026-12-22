@@ -24,7 +24,7 @@ ln -sfn "$repo_dir/SOUL.md" "$HOME/.claude/SOUL.md"
 ln -sfn "$repo_dir/SOUL.md" "$HOME/.codex/SOUL.md"
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$repo_dir/bin/hc-agent" "$HOME/.local/bin/hc-agent"
-ln -sfn "$repo_dir/bin/hc-grid" "$HOME/.local/bin/hc-grid"
+rm -f "$HOME/.local/bin/hc-grid"  # removed: roles have no pane, so no grid
 ln -sfn "$repo_dir/bin/role-agent" "$HOME/.local/bin/role-agent"
 ln -sfn "$repo_dir/bin/agent-state" "$HOME/.local/bin/agent-state"
 ln -sfn "$repo_dir/bin/agent-run" "$HOME/.local/bin/agent-run"
