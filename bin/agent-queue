@@ -2,7 +2,7 @@
 # Task queue for this repo. In Herdr each item runs in its own tab (main session plus role panes); elsewhere headless by agent-run. Items live in <agent-state root>/queue/<state>/<id>,
 # state one of pending running done blocked failed; a move between those dirs is the claim, so runners never clash.
 # Each item file: line 1 the task, then key=value lines (args=, src=, run=, rc=).
-#   agent-queue add "<task>" [args...]     queue a task; args go to the workflow (runs ship by default: a draft PR plus pr-steward)
+#   agent-queue add "<task>" [args...]     queue a task; args go to the workflow (runs ship by default: an open PR plus pr-steward)
 #   agent-queue issues [label]             queue open GitHub issues with that label (default agent), once each
 #   agent-queue list                       every item: id, state, task; blocked items show their question
 #   agent-queue run [-j N]                 run pending items, N at a time (default 2), each as /do "<task>" <args>

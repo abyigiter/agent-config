@@ -384,7 +384,7 @@ Same names and arguments on both platforms.
 
 **Queue.** `agent-queue` keeps a per-repo task queue in `<agent-state root>/queue/` and runs it through `agent-run do`, N at a time, each run in its own worktree:
 
-- `agent-queue add "<task>" [args]`: queue a task. Every run ships by default, which ends in a draft PR watched by `pr-steward`.
+- `agent-queue add "<task>" [args]`: queue a task. Every run ships by default, which ends in an open PR (not a draft) watched by `pr-steward`.
 - `agent-queue issues [label]`: queue open GitHub issues labelled `agent` (or the label you give), once each.
 - `agent-queue run [-j N]`: run pending items, 2 at a time by default. Exit codes file them as done, blocked or failed.
 - `agent-queue list`: every item; blocked ones show their question.
@@ -392,7 +392,7 @@ Same names and arguments on both platforms.
 
 **Scorecard.** `agent-stats [days] [--repo <key>]`: per workflow, runs, done/blocked/failed, escalation and replan rates, review BLOCKs per run, provider capacity errors and median minutes, then median minutes per role.
 
-**After the PR.** `pr-steward` handles failed checks and small review comments on its own (max 3 rounds). Mark the draft ready when you like. For merge conflicts or a long review, type `/steward` in a Claude session on its branch; Claude can't start `/steward` itself.
+**After the PR.** `pr-steward` handles failed checks and small review comments on its own (max 3 rounds). For merge conflicts or a long review, type `/steward` in a Claude session on its branch; Claude can't start `/steward` itself.
 
 ## Antigravity
 
