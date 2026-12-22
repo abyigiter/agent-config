@@ -10,10 +10,11 @@
 # task file for the steward worker (DeepSeek V4.1 Flash via Pi; a pane in the same tab in Herdr, `pi -p`
 # elsewhere). It fixes, runs narrow checks and commits; this script then pushes (never force), posts its replies and
 # resolves the threads it fixed. A round that answered review threads with code gets a quick GPT-6.3 Astra review
-# first (role-agent reviewer, medium) and pushes only on OK. A failed check the worker calls flaky (no commit) gets
-# its failed jobs rerun once.
+# first (role-agent reviewer, medium) and pushes only on OK; a BLOCK goes back to the worker with the review, then
+# is reviewed again, up to PR_STEWARD_FIXES times (default 2). A failed check the worker calls flaky (no commit)
+# gets its failed jobs rerun once.
 # It stops (state.md steward=) when the PR is merged or closed (done), after PR_STEWARD_ROUNDS rounds
-# (default 3), on a thread too big for it (blocked: run /fix-pr-reviews), a BLOCK review, a diverged branch, or
+# (default 3), on a thread too big for it (blocked: run /fix-pr-reviews), a BLOCK review after its fix passes, a diverged branch, or
 # after PR_STEWARD_DAYS days (default 7). It never merges, approves or force-pushes, and skips a poll while the
 # checkout has uncommitted changes or is on another branch.
 set -euo pipefail
@@ -175,16 +176,40 @@ EOF
   # Count from origin, so a commit an earlier round left unpushed goes out (and gets reviewed) now.
   commits="$(git rev-list --count "origin/$branch..HEAD")"
   if (( commits > 0 && nth > 0 )); then
-    log "round $round: Astra review"
-    env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 "$here/role-agent" reviewer --level medium -p \
-      "Review \`git diff origin/$branch..HEAD\` in $cwd: fixes for the PR review threads in $r/threads.json and any failed checks in $r/ci.md. Is each fix correct and does it answer its thread? Bugs only, no style. End your reply with a fenced json block: {\"role\":\"reviewer\",\"status\":\"ok\",\"files\":[],\"ac\":[],\"blocker\":\"\",\"learned\":\"\",\"verdict\":\"OK|OK with notes|BLOCK\"}." \
-      > "$r/review.md" 2>"$r/review.err" || true
-    # Read the verdict from the last json block leniently: a reviewer that fills ac with strings still gave one.
-    v="$(python3 -c 'import json,re,sys
+    # Review, and on BLOCK hand the review back to the worker and review again, up to PR_STEWARD_FIXES times.
+    fix=0
+    while :; do
+      rv="$r/review-$fix.md"
+      log "round $round: Astra review$( (( fix )) && print " after fix $fix")"
+      env ROLE_AGENT_BACKEND="codex pi" ROLE_AGENT_OR_MODEL=deepseek/deepseek-v4-pro-0813 "$here/role-agent" reviewer --level medium -p \
+        "Review \`git diff origin/$branch..HEAD\` in $cwd: fixes for the PR review threads in $r/threads.json and any failed checks in $r/ci.md. Is each fix correct and does it answer its thread? Bugs only, no style. End your reply with a fenced json block: {\"role\":\"reviewer\",\"status\":\"ok\",\"files\":[],\"ac\":[],\"blocker\":\"\",\"learned\":\"\",\"verdict\":\"OK|OK with notes|BLOCK\"}." \
+        > "$rv" 2>"$r/review.err" || true
+      # Read the verdict from the last json block leniently: a reviewer that fills ac with strings still gave one.
+      v="$(python3 -c 'import json,re,sys
 b=re.findall(r"```json\s*(\{.*?\})\s*```", open(sys.argv[1]).read(), re.S)
 try: print(json.loads(b[-1]).get("verdict") or "none")
-except (IndexError, ValueError): print("none")' "$r/review.md")"
-    [[ "$v" == OK* ]] || finish blocked "round $round: review verdict $v, nothing pushed ($r/review.md)"
+except (IndexError, ValueError): print("none")' "$rv")"
+      [[ "$v" == OK* ]] && break
+      (( fix < ${PR_STEWARD_FIXES:-2} )) || finish blocked "round $round: review verdict $v after $fix fix pass(es), nothing pushed ($rv)"
+      fix=$(( fix + 1 ))
+      log "round $round: review $v, fix pass $fix"
+      cat > "$r/fix-$fix.md" <<EOF
+The review of your fixes for $pr (branch $branch, in $cwd) returned $v: $rv.
+Your first task, with its rules, was $r/task.md.
+
+1. Fix every bug under "Bugs (must fix)" in the review. Small and narrow, same rules as before.
+2. Rewrite $r/replies.json so each reply says what the code does now. Same format.
+3. Run only the tests for the code you changed and the formatter on changed files.
+4. Commit as one new conventional commit (never amend). Do not push and do not post on GitHub.
+
+End your reply with a fenced json block: {"role":"steward","status":"ok|blocked|error","files":["<path>"],"ac":[],"blocker":"","learned":""}.
+EOF
+      worker "$r/fix-$fix.md" "$r/fix-$fix-out.md" || finish blocked "the steward worker stopped (round $round, fix $fix): see its pane or $r/fix-$fix-out.md"
+      s="$("$here/role-result" "$r/fix-$fix-out.md" status 2>/dev/null || print error)"
+      [[ "$s" == ok ]] || finish blocked "round $round fix $fix: $("$here/role-result" "$r/fix-$fix-out.md" blocker 2>/dev/null || print 'no valid result') ($r/fix-$fix-out.md)"
+      [[ -n "$(git status --porcelain)" ]] && finish blocked "round $round fix $fix left uncommitted changes in $cwd"
+      commits="$(git rev-list --count "origin/$branch..HEAD")"
+    done
   fi
   if (( commits > 0 )); then
     git push -q origin "HEAD:$branch" || finish blocked "push failed (round $round); the commit is local"
