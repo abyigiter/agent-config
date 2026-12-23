@@ -4,7 +4,7 @@
   sessions-index [--limit N]
 
 Each item: {harness, id, title, cwd, updated (epoch ms), argv}. `argv` resumes the session when run in `cwd`.
-Claude Code and Codex are read from their session files; Grok and Antigravity from their own list commands.
+Claude Code, Codex and Pi are read from session files, Grok and Antigravity from their list commands.
 File scans are cached in ~/.cache/sessions-index.json by path, mtime and size, so only changed files are re-read.
 """
 import json, os, re, subprocess, sys, glob
@@ -12,7 +12,7 @@ import json, os, re, subprocess, sys, glob
 HOME = os.path.expanduser("~")
 CODEX_NAMES = {}
 # Sessions a workflow or a test started, not a person: role-agent panes and one-word probes.
-AUTO = re.compile(r"^(scout|planner|worker|reviewer|verifier|council|reply with only|acknowledge)\b", re.I)
+AUTO = re.compile(r"^(scout|planner|worker|reviewer|verifier|council|steward|reply with only|acknowledge)\b", re.I)
 CACHE = os.path.join(HOME, ".cache", "sessions-index.json")
 HEAD, TAIL = 96 * 1024, 384 * 1024
 
@@ -105,6 +105,26 @@ def codex(path, size):
     return {"id": sid, "title": clean(name or first), "cwd": cwd, "has": bool(first or name)}
 
 
+def pi(path, size):
+    head, tail = read_head_tail(path, size)
+    sid = cwd = name = first = ""
+    for chunk in (head, tail):
+        for o in lines(chunk):
+            if o.get("type") == "session":
+                sid, cwd = o.get("id"), o.get("cwd", "")
+            elif o.get("type") == "session_info":
+                name = o.get("name") or name
+            elif not first and o.get("type") == "message":
+                msg = o.get("message") or {}
+                if msg.get("role") == "user":
+                    text = user_text(msg)
+                    if not noise(text):
+                        first = text
+    # Pi helper sessions are nested under the parent thread in run-N directories.
+    helper = bool(re.fullmatch(r"run-\d+", os.path.basename(os.path.dirname(path))))
+    return {"id": sid, "title": clean(name or first), "cwd": cwd, "has": bool(name or first), "auto": helper, "path": path}
+
+
 def scan(harness, pattern, parse, cache, out):
     for path in glob.glob(pattern, recursive=True):
         try:
@@ -152,12 +172,13 @@ def main():
         cache = json.load(open(CACHE))
     except (OSError, ValueError):
         cache = {}
-    live = set()
     items = []
     scan("claude", f"{HOME}/.claude/projects/*/*.jsonl", claude, cache, items)
     scan("codex", f"{HOME}/.codex/sessions/**/rollout-*.jsonl", codex, cache, items)
-    for it in items:
-        live.add(f"{it['harness']}:{it.get('path') or ''}")
+    agent_dir = os.environ.get("PI_CODING_AGENT_DIR") or f"{HOME}/.pi/agent"
+    pi_dir = os.environ.get("PI_CODING_AGENT_SESSION_DIR") or f"{agent_dir}/sessions"
+    pi_dir = os.path.abspath(os.path.expanduser(pi_dir))
+    scan("pi", os.path.join(glob.escape(pi_dir), "**", "*.jsonl"), pi, cache, items)
     for ln in table(["grok", "sessions", "list", "--all", "--limit", "200"]):
         m = re.match(r"^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$", ln)
         if m:
@@ -172,10 +193,11 @@ def main():
         it["argv"] = {
             "claude": ["claude", "--resume", i],
             "codex": ["codex", "--no-daemon", "resume", i],
+            "pi": ["pi", "--session", it.get("path")],
             "grok": ["grok", "--resume", i],
             "agy": ["zsh", "-ic", 'agy --conversation "$1"', "_", i],
         }[h]
-        it["auto"] = bool(AUTO.match(it["title"])) or it["cwd"] in ("/private/tmp", "/tmp")
+        it["auto"] = it.get("auto", False) or bool(AUTO.match(it["title"])) or it["cwd"] in ("/private/tmp", "/tmp")
         it["gone"] = bool(it["cwd"]) and not os.path.isdir(it["cwd"])
         it.pop("path", None)
         it.pop("has", None)

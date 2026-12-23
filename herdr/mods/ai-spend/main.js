@@ -120,7 +120,7 @@ export default class AiSpend extends View {
         if (labeled !== this.labeled) { this.labeled = labeled; cx.notify(); }
       })
       .child(h_flex().h(35).items_center()
-        .child(shortcut("sessions", "Sessions", "mods/workspace-chrome/clock.svg"))
+        .child(shortcut("sessions", "Sessions", "mods/workspace-chrome/clock.svg").mr(9))
         .child(shortcut("factory", "Factory", "mods/ai-spend/factory.svg"))
         .child(div().w(1).h(14).mx(5).bg(t.input))
         .child(h_flex().id("ai-spend").h(28).px(8).items_center().rounded(7).cursor_pointer()

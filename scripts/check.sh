@@ -23,6 +23,9 @@ for f in $files; do
 done
 echo "shell checked"
 
+echo "== sessions-index"
+python3 scripts/test-sessions-index.py || fail=1
+
 echo "== hc-agent"
 ./scripts/test-hc-agent.sh || fail=1
 

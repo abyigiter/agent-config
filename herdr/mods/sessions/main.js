@@ -1,4 +1,4 @@
-// Old sessions from Claude Code, Codex, Grok and Antigravity in one list, newest first, with search and a
+// Old sessions from Claude Code, Codex, Pi, Grok and Antigravity in one list, newest first, with search and a
 // harness filter. Click one to resume it in a new tab, in its folder. bin/sessions-index builds the list.
 // Sessions started by a workflow (scout, worker, planner...) or a test are hidden until you enable "Automated".
 // Live lists the agents running in Herdr now, grouped by what they need from you; click one to jump to its tab.
@@ -16,6 +16,7 @@ const SHOWN = 120;
 const HARNESS = /** @type {const} */ ({
   claude: { label: "Claude", color: "#d98f5b" },
   codex: { label: "Codex", color: "#5bb98b" },
+  pi: { label: "Pi", color: "#bba1fa" },
   grok: { label: "Grok", color: "#c0c4cc" },
   agy: { label: "Agy", color: "#5b9fe8" },
 });
