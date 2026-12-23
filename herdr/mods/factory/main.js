@@ -1,27 +1,40 @@
-// Factory board: every workflow run of the last 48 hours across repos, live from ~/.agents/repos (bin/factory-board),
-// grouped Needs you / Running / Finished, with step, tier, review round and PR; `N ▸` jumps to the Herdr tab with the run's panes. Each repo with an agent-queue shows
-// its counts and a Run button (agent-queue run, in a new tab). A row opens its details; a blocked queue run shows its
-// question and takes the answer: agent-queue answer writes it to the run, then the queue runs again with resume.
+// The board shows the last 48 hours plus active PR watchers. The CLI owns all mutations.
 
-import { View, div } from "gpui-kit";
+import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { exec, run, theme, checking, window, props, openOverlay, closeOverlay, shared, setShared } from "herdr";
 
 const EVERY = 15 * 1000;
 const STORE = "factory.board";
-const GREEN = "#7fd88f";
+const MONO = "Geist Mono";
+const twoDigits = (n) => String(n).padStart(2, "0");
+const tint = (ink) => ink.slice(0, 7) + "19";
+const AMBER = "#ffbb46";
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const GROUPS = [["blocked", "Needs you"], ["running", "Running"], ["finished", "Finished"]];
+const LABEL = { attention: "Attention", running: "Running", queue: "Queue", watch: "PR watch", finished: "Finished" };
+const STATIONS = Object.keys(LABEL);
 
 const ago = (ms) => {
   const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
   return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
 };
-const group = (r) => (r.status === "blocked" || r.steward === "blocked" ? "blocked" : r.status === "running" ? "running" : "finished");
-const color = (r, t) => ({ blocked: t.blocked, running: t.working, done: GREEN, failed: t.blocked }[r.status] ?? t.idle);
-const facts = (r) => [r.repo, r.workflow, r.step && `step ${r.step}`, r.tier && r.tier !== "1" && `tier ${r.tier}`,
-  r.round && `round ${r.round}`, r.replan && r.replan !== "0" && "replanned", r.steward && `steward ${r.steward}`,
-  r.pr_outcome === "merged" && "merged", r.pr_outcome === "closed_unmerged" && "closed unmerged"].filter(Boolean).join(" · ");
+function display(r) {
+  if (r.queue?.state === "pending") return ["queue", "queued"];
+  if (r.budget_block) return ["attention", "budget blocked"];
+  if (r.steward === "blocked") return ["attention", "steward blocked"];
+  if (r.status === "blocked" || r.status === "failed") return ["attention", r.status];
+  if (watching(r)) return ["watch", r.steward.startsWith("fixing") ? "fixing PR" : "watching PR"];
+  if (r.status === "running") return ["running", "running"];
+  const outcome = r.pr_outcome === "closed_unmerged" ? "closed unmerged" : r.pr_outcome;
+  return ["finished", outcome || r.status];
+}
+
+const stationColor = (key, t) => ({ attention: t.blocked, running: t.working, queue: t.muted, watch: t.accent, finished: "#60bd91" }[key]);
+const color = (r, station, t) => station === "finished" && (r.status !== "done" || r.pr_outcome === "closed_unmerged")
+  ? t.muted : stationColor(station, t);
+const prNum = (r) => String(r.pr || "").match(/(?:^|\/)(\d+)\/?(?:[?#].*)?$/)?.[1];
+const facts = (r) => [r.repo, r.step && `step ${r.step}`, r.tier && r.tier !== "1" && `tier ${r.tier}`,
+  r.round && `round ${r.round}`, r.replan && r.replan !== "0" && "replanned", r.steward && r.steward !== "blocked" && `steward ${r.steward}`].filter(Boolean).join(" · ");
 const budgetFacts = (r) => {
   const b = r.budget;
   if (!b) return "";
@@ -36,6 +49,10 @@ const budgetFacts = (r) => {
 const watching = (r) => !!r.steward && (r.steward === "watching" || r.steward.startsWith("fixing"));
 // Runs the queue of a repo in a new tab, so its output stays visible.
 const runQueue = (dir, repo) => run("tab.new", { name: `queue ${repo}`.slice(0, 40), folder: dir, argv: ["zsh", "-lc", "agent-queue run; exec zsh"] });
+// Pane jump, shared by run rows and bound pending rows; stops propagation so the row dialog does not also open.
+const jump = (r, t) => div().id(`fb-go-${r.dir}`).flex_none().px(6).h(20).flex().items_center().rounded(4).text_size(10)
+  .text_color(t.accent).hover((x) => x.bg(t.raised)).on_click((_e, cx) => { cx.stop_propagation(); run("tab.select", { id: r.panes.tab }); })
+  .child(`${r.panes.panes} ▸`);
 
 export default class Factory extends View {
   init(_p, cx) {
@@ -53,6 +70,7 @@ export default class Factory extends View {
     this.loading = false;
     this.err = "";
     this.confirm = null;
+    this.filter = null;
     if (checking()) return;
     cx.timer.every(EVERY, (cx) => window()?.visible !== false && this.refresh(cx));
     this.refresh(cx);
@@ -112,27 +130,55 @@ export default class Factory extends View {
   }
 
   row(r, t) {
-    return h_flex().id(`fb-${r.dir}`).gap(8).px(8).py(6).rounded(8).items_center().cursor_pointer().hover((x) => x.bg(t.hover))
+    const [station, word] = display(r);
+    const ink = color(r, station, t);
+    const pr = prNum(r);
+    const needsAction = station === "attention";
+    const why = needsAction && (r.budget_block || r.question || "").trim().split("\n")[0];
+    const mark = needsAction ? "!" : station === "watch" ? "↗"
+      : r.pr_outcome === "closed_unmerged" ? "×" : r.status === "done" ? "✓" : "–";
+    const info = [r.repo, r.workflow, station === "running" && r.step ? `step ${r.step}` : word];
+    return h_flex().id(`fb-${r.dir}`).gap(9).px(8).py(6).rounded(5).items_center().cursor_pointer()
+      .when(needsAction, (el) => el.bg(tint(ink)).border_l(2).border_color(ink))
+      .hover((x) => x.bg(t.hover))
       .on_click(() => openOverlay({ mod: "factory", kind: "dialog", width: 520, modal: true, props: { start: r } }))
-      .child(div().w(12).flex_none().text_size(10).text_color(color(r, t))
-        .when(r.status === "running", (el) => el.frames(SPIN, 90)).when(r.status !== "running", (el) => el.child("●")))
-      .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(div().truncate().text_size(11).text_color(r.status === "abandoned" ? t.muted : t.foreground).child(r.task || "(no task)"))
-        .child(div().truncate().text_size(9.5).text_color(t.dim).child(`${facts(r)} · ${r.status} · ${ago(r.touched)}`)))
-      .when(!!r.panes, (el) => el.child(div().id(`fb-go-${r.dir}`).flex_none().px(6).h(20).flex().items_center().rounded(5).text_size(10)
-        .text_color(t.accent).hover((x) => x.bg(t.raised)).on_click((_e, cx) => { cx.stop_propagation(); run("tab.select", { id: r.panes.tab }); })
-        .child(`${r.panes.panes} ▸`)))
-      .when(!!r.pr, (el) => el.child(div().flex_none().text_size(10).text_color(t.accent).child("PR")));
+      .child(div().size(19).flex_none().flex().items_center().justify_center().rounded(4)
+        .bg(tint(ink)).text_color(ink).text_size(12).font_semibold()
+        .when(station === "running", (el) => el.frames(SPIN, 90))
+        .when(station !== "running", (el) => el.child(mark)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().truncate().text_size(11.5).font_medium().text_color(r.status === "abandoned" ? t.muted : t.foreground).child(r.task || "(no task)"))
+        .child(div().truncate().text_size(10).text_color(t.muted).child(info.filter(Boolean).join("  ·  ")))
+        .when(!!why, (el) => el.child(div().truncate().text_size(10.5).text_color(ink).child(why))))
+      .when(!!r.panes, (el) => el.child(jump(r, t)))
+      .child(v_flex().flex_none().items_end().gap(2).font_family(MONO).text_size(10)
+        .when(!!r.pr, (el) => el.child(div().text_color(t.accent).child(pr ? `#${pr}` : "PR")))
+        .child(div().text_color(t.muted).child(ago(r.touched))));
   }
 
   renderPanel() {
     const t = theme();
     const data = shared(STORE);
     const runs = data?.runs ?? [];
-    const icon = (id, text, action) => div().id(id).px(6).h(22).rounded(5).cursor_pointer()
-      .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(action).child(text);
+    const queues = data?.queues ?? [];
+    const icon = (id, text, action) => div().id(id).px(7).h(23).flex_none().flex().items_center().justify_center()
+      .text_size(11).rounded(4).cursor_pointer().bg(t.raised).text_color(t.foreground).hover((s) => s.bg(t.hover))
+      .on_click(action).child(text);
+    // A pending item owns the row of the run it bound: that run shows in Queue and never again in Running.
+    const buckets = Object.fromEntries(STATIONS.map((key) => [key, []]));
+    const bound = new Map();
+    for (const r of runs) {
+      const [station] = display(r);
+      if (station === "queue") bound.set(`${r.repo}/${r.queue.id}`, r);
+      else buckets[station].push(r);
+    }
+    const counts = Object.fromEntries(STATIONS.map((key) => [key, buckets[key].length]));
+    counts.queue = queues.reduce((sum, q) => sum + (q.pending_items ?? []).length, 0);
+
+    const filter = this.filter;
     const pending = (q, item) => {
       const key = `${q.repo}-${item.id}-${item.revision}`;
+      const boundRun = bound.get(`${q.repo}/${item.id}`);
       const confirming = this.confirm === key;
       const ask = (value, cx) => { this.confirm = value; cx.notify(); };
       const remove = (_e, cx) => {
@@ -140,11 +186,16 @@ export default class Factory extends View {
         this.confirm = null;
         this.queueAction(cx, key, 'cd "$1" && agent-queue drop-pending "$2" "$3" "$4" "$5"', [q.dir, item.id, q.repo, item.task, item.revision]);
       };
+      const desc = v_flex().flex_1().min_w(0).gap(2)
+        .child(div().when(!confirming, (el) => el.truncate()).child(item.task))
+        .child(div().text_size(9.5).text_color(confirming ? t.blocked : t.dim)
+          .child([confirming ? `Remove ${q.repo} / ${item.id}?` : item.reason || "Ready", budgetFacts(item)].filter(Boolean).join(" · ")));
       return h_flex().gap(6).px(4).py(3).items_center().text_size(10)
-        .child(v_flex().flex_1().min_w(0).gap(2)
-          .child(div().when(!confirming, (el) => el.truncate()).child(item.task))
-          .child(div().text_size(9.5).text_color(confirming ? t.blocked : t.dim)
-            .child(confirming ? `Remove ${q.repo} / ${item.id}?` : [item.reason || "Ready", budgetFacts(item)].filter(Boolean).join(" · "))))
+        .child(boundRun
+          ? desc.id(`fb-${boundRun.dir}`).cursor_pointer().hover((x) => x.bg(t.hover))
+            .on_click(() => openOverlay({ mod: "factory", kind: "dialog", width: 520, modal: true, props: { start: boundRun } }))
+          : desc)
+        .when(!!boundRun?.panes, (el) => el.child(jump(boundRun, t)))
         .when(confirming, (el) => el.child(icon(`fq-cancel-${key}`, "Cancel", (_e, cx) => ask(null, cx))))
         .when(!!q.dir && !!item.revision, (el) => el.child(icon(`fq-drop-${key}`, this.busy[key] ? "…" : confirming ? "Confirm" : "Remove", remove)));
     };
@@ -158,25 +209,55 @@ export default class Factory extends View {
           .when(!q.paused, (x) => x.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => runQueue(q.dir, q.repo)))
           .child("Run"))))
       .children((q.pending_items ?? []).map((item) => pending(q, item)));
-    const body = this.err
-      ? div().p(10).text_size(11).text_color(t.blocked).child(this.err)
-      : !data
-        ? div().p(10).text_size(11).text_color(t.muted).child("Loading runs…")
-        : runs.length === 0
-          ? div().p(10).text_size(11).text_color(t.muted).child("No runs in the last 48 hours. Queue one: agent-queue add \"<task>\"")
-          : v_flex().gap(1).children(GROUPS.flatMap(([g, label]) => {
-            const rows = runs.filter((r) => group(r) === g);
-            return rows.length ? [div().px(8).pt(8).pb(2).text_size(10).text_color(t.dim).child(`${label} · ${rows.length}`), ...rows.map((r) => this.row(r, t))] : [];
-          }));
+    const sectionHead = (key, n) => h_flex().gap(8).items_center().px(6).pt(12).pb(5).font_family(MONO)
+      .child(div().text_size(10).font_semibold().text_color(stationColor(key, t)).child(LABEL[key].toUpperCase()))
+      .child(div().flex_1().h(1).bg(t.border))
+      .child(div().text_size(10).text_color(t.muted).child(twoDigits(n)));
+    const section = (key) => {
+      if (key === "queue") {
+        if (!queues.length && filter !== key) return [];
+        return [sectionHead(key, counts.queue), ...(queues.length ? queues.map(queue) : [div().px(8).pb(4).text_size(10).text_color(t.dim).child("No queues.")])];
+      }
+      const rows = buckets[key];
+      if (!rows.length && filter !== key) return [];
+      return [sectionHead(key, rows.length), ...(rows.length ? rows.map((r) => this.row(r, t)) : [div().px(8).pb(4).text_size(10).text_color(t.dim).child("Nothing in this station.")])];
+    };
+    const body = !data
+      ? div().p(10).text_size(11).text_color(t.muted).child("Loading runs…")
+      : runs.length === 0 && queues.length === 0
+        ? div().p(10).text_size(11).text_color(t.muted).child("No runs in the last 48 hours. Queue one: agent-queue add \"<task>\"")
+        : v_flex().gap(1).children((filter ? [filter] : STATIONS).flatMap(section));
+    const last = data?.at ? new Date(data.at) : null;
+    const clock = last ? [last.getHours(), last.getMinutes()].map(twoDigits).join(":") : "";
     return v_flex().size_full().bg(t.chrome).text_color(t.foreground)
-      .child(h_flex().h(30).flex_none().px(8).items_center().justify_between().text_size(10).font_medium().text_color(t.dim)
-        .child("Factory")
-        .child(h_flex().gap(2)
+      .child(h_flex().flex_none().gap(6).px(12).h(94).bg("#171f27").items_center()
+        .child(v_flex().flex_none().gap(4)
+          .child(h_flex().items_center().gap(6).font_family(MONO).text_color(AMBER)
+            .child(div().text_size(11).font_bold().child("///"))
+            .child(div().text_size(10).font_medium().child("48H + ACTIVE PRs")))
+          .child(div().text_size(18).font_semibold().text_color("#f4f5f6").child("Factory floor"))
+          .child(filter
+            ? div().id("fb-clear").text_size(10.5).text_color(AMBER).cursor_pointer()
+              .on_click((_e, cx) => { this.filter = null; cx.notify(); }).child("×  Show all stations")
+            : div().text_size(10).text_color("#a8b5c1").child(clock ? `Updated at ${clock}` : "Waiting for data")))
+        .child(h_flex().flex_1().min_w(0).justify_end().overflow_hidden()
+          .child(image("mods/factory/line.svg").w(232).max_w_full().h(80)))
+        .child(v_flex().gap(5).flex_none()
           .child(icon("fb-refresh", this.loading ? "⋯" : "↻", (_e, cx) => this.refresh(cx)))
           .child(icon("fb-expand", "⤢", () => run("tab.new", { name: "Factory", mod: "factory" })))))
-      .child(div().flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().px(4)
-        .when((data?.queues ?? []).length > 0, (el) => el.child(v_flex().pb(4).border_b(1).border_color(t.border).children(data.queues.map(queue))))
-        .child(body)));
+      .child(h_flex().flex_none().flex_wrap().bg(t.background).border_b(1).border_color(t.border)
+        .children(STATIONS.map((key) => {
+          const sel = filter === key;
+          const ink = stationColor(key, t);
+          return v_flex().id(`fb-st-${key}`).flex_1().min_w(62).gap(1).px(6).py(6).items_center().cursor_pointer()
+            .border_t(2).border_color(sel || counts[key] ? ink : t.border)
+            .when(sel, (x) => x.bg(tint(ink))).hover((x) => x.bg(t.hover))
+            .on_click((_e, cx) => { this.filter = sel ? null : key; cx.notify(); })
+            .child(div().font_family(MONO).text_size(17).font_semibold().text_color(sel || counts[key] ? ink : t.dim).child(twoDigits(counts[key])))
+            .child(div().text_size(10).font_medium().text_color(sel ? ink : t.muted).child(LABEL[key]));
+        })))
+      .when(!!this.err, (el) => el.child(div().flex_none().px(12).py(6).bg(tint(t.blocked)).text_size(10.5).text_color(t.blocked).child(this.err)))
+      .child(div().flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().px(6).pb(8).child(body)));
   }
 
   // Answer a blocked queue run: write the answer, queue it again with resume, run the queue in a tab.
@@ -202,24 +283,29 @@ export default class Factory extends View {
       .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(11).font_medium().cursor_pointer()
       .hover((s) => s.opacity(0.88)).on_click(action).child(text);
+    const [station, word] = display(r);
+    const ink = color(r, station, t);
     const canAnswer = r.status === "blocked" && r.queue?.state === "blocked" && !!r.queue.dir && !r.budget_block;
     return v_flex().id("fb-dialog").track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); } })
-      .w_full().p(24).gap(16).bg(t.popover).text_color(t.foreground)
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child(`${r.workflow} run`))
-        .child(div().text_size(9.5).text_color(t.dim).child("Esc")))
-      .child(div().text_size(11.5).child(r.task))
-      .child(div().text_size(10.5).text_color(color(r, t)).child(`${r.status} · ${facts(r)} · ${ago(r.touched)}`))
+      .w_full().p(20).gap(14).bg(t.popover).text_color(t.foreground).border_t(3).border_color(ink)
+      .child(h_flex().items_center().gap(8)
+        .child(div().font_family(MONO).text_size(10).font_semibold().text_color(ink).child(word.toUpperCase()))
+        .child(div().flex_1().truncate().text_size(11).text_color(t.muted).child(`${r.workflow} · ${ago(r.touched)} ago`))
+        .child(div().text_size(10).text_color(t.muted).child("Esc")))
+      .child(v_flex().gap(6)
+        .child(div().text_size(15).font_semibold().child(r.task || "(no task)"))
+        .child(div().text_size(10.5).text_color(t.muted).child(`${facts(r)} · run ${r.status}`)))
       .when(!!budgetFacts(r) || !!r.budget_block, (el) => el.child(v_flex().gap(2)
         .when(!!budgetFacts(r), (x) => x.child(div().text_size(10).text_color(t.dim).child(budgetFacts(r))))
         .when(!!r.budget_block, (x) => x.child(div().text_size(10).text_color(t.blocked).child(`Budget blocked: ${r.budget_block}`)))))
       .when(!!r.question, (el) => el.child(v_flex().gap(6)
-        .child(div().text_size(10).text_color(t.dim).child("Question"))
+        .child(div().text_size(10).text_color(t.dim).child(canAnswer ? "Question" : "Blocker"))
         .child(div().p(10).rounded(9).bg(t.background).text_size(11).child(r.question))))
       .when(canAnswer, (el) => el.child(Textarea.new(this.answer).p(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(11.3)))
       .when(r.status === "blocked" && !canAnswer && !r.budget_block, (el) => el.child(div().text_size(10).text_color(t.dim).child("Not a queue run: answer it in its agent tab.")))
       .when(!!this.err, (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(this.err)))
-      .child(h_flex().gap(8).justify_end()
+      .child(h_flex().flex_wrap().gap(8).justify_end()
         .when(!!r.panes, (el) => el.child(btn("fb-panes", `Panes (${r.panes?.panes})`, false, () => { run("tab.select", { id: r.panes.tab }); closeOverlay(props().overlay); })))
         .child(btn("fb-report", "Report", false, () => exec("open", ["-t", `${r.dir}/report.md`])))
         .when(!!r.pr, (el) => el.child(btn("fb-pr", "PR ↗", false, () => exec("open", [r.pr]))))
