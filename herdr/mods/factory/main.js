@@ -23,6 +23,10 @@ function display(r) {
   if (r.budget_block) return ["attention", "budget blocked"];
   if (r.steward === "blocked") return ["attention", "steward blocked"];
   if (r.status === "blocked" || r.status === "failed") return ["attention", r.status];
+  if (r.watcher_health === "missing") return ["attention", "watcher offline"];
+  if (r.watcher_health === "overdue") return ["attention", "poll overdue"];
+  if (r.watcher_health === "unknown") return ["attention", "watcher unverified"];
+  if (r.watcher_health === "starting") return ["watch", "starting"];
   if (watching(r)) return ["watch", r.steward.startsWith("fixing") ? "fixing PR" : "watching PR"];
   if (r.status === "running") return ["running", "running"];
   const outcome = r.pr_outcome === "closed_unmerged" ? "closed unmerged" : r.pr_outcome;
@@ -34,7 +38,8 @@ const color = (r, station, t) => station === "finished" && (r.status !== "done" 
   ? t.muted : stationColor(station, t);
 const prNum = (r) => String(r.pr || "").match(/(?:^|\/)(\d+)\/?(?:[?#].*)?$/)?.[1];
 const facts = (r) => [r.repo, r.step && `step ${r.step}`, r.tier && r.tier !== "1" && `tier ${r.tier}`,
-  r.round && `round ${r.round}`, r.replan && r.replan !== "0" && "replanned", r.steward && r.steward !== "blocked" && `steward ${r.steward}`].filter(Boolean).join(" · ");
+  r.round && `round ${r.round}`, r.replan && r.replan !== "0" && "replanned",
+  r.steward && !watching(r) && r.steward !== "blocked" && `steward ${r.steward}`].filter(Boolean).join(" · ");
 const budgetFacts = (r) => {
   const b = r.budget;
   if (!b) return "";
@@ -117,7 +122,7 @@ export default class Factory extends View {
         if (r.code !== 0) this.err = r.stderr.trim().split("\n").pop() || `${cmd} exited ${r.code}`;
         else {
           this.err = "";
-          if (this.dialog) this.r = { ...this.r, stop_requested: true };
+          if (this.dialog && id === "stop") this.r = { ...this.r, stop_requested: true };
           this.refresh(cx);
         }
       } catch (e) {
@@ -286,6 +291,7 @@ export default class Factory extends View {
     const [station, word] = display(r);
     const ink = color(r, station, t);
     const canAnswer = r.status === "blocked" && r.queue?.state === "blocked" && !!r.queue.dir && !r.budget_block;
+    const canCheck = ["missing", "unknown"].includes(r.watcher_health);
     return v_flex().id("fb-dialog").track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); } })
       .w_full().p(20).gap(14).bg(t.popover).text_color(t.foreground).border_t(3).border_color(ink)
@@ -304,13 +310,16 @@ export default class Factory extends View {
         .child(div().p(10).rounded(9).bg(t.background).text_size(11).child(r.question))))
       .when(canAnswer, (el) => el.child(Textarea.new(this.answer).p(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(11.3)))
       .when(r.status === "blocked" && !canAnswer && !r.budget_block, (el) => el.child(div().text_size(10).text_color(t.dim).child("Not a queue run: answer it in its agent tab.")))
+      .when(canCheck, (el) => el.child(div().text_size(11).text_color(t.muted).child("Check GitHub for a merge or closure. Checking leaves open PRs unchanged.")))
+      .when(r.watcher_health === "overdue", (el) => el.child(div().text_size(11).text_color(t.muted).child("The watcher is running but has missed several GitHub checks. See steward/log in the run folder.")))
       .when(!!this.err, (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(this.err)))
       .child(h_flex().flex_wrap().gap(8).justify_end()
         .when(!!r.panes, (el) => el.child(btn("fb-panes", `Panes (${r.panes?.panes})`, false, () => { run("tab.select", { id: r.panes.tab }); closeOverlay(props().overlay); })))
         .child(btn("fb-report", "Report", false, () => exec("open", ["-t", `${r.dir}/report.md`])))
         .when(!!r.pr, (el) => el.child(btn("fb-pr", "PR ↗", false, () => exec("open", [r.pr]))))
-        .when(watching(r) && r.stop_requested, (el) => el.child(div().text_size(10).text_color(t.dim).child("Stopping at next poll")))
-        .when(watching(r) && !!r.pr && !r.stop_requested, (el) => el.child(btn("fb-stop", this.busy.stop ? "Stopping…" : "Stop monitoring", false, (_e, cx) => this.queueAction(cx, "stop", 'pr-steward stop "$1" "$2" "$3"', [r.dir, r.pr, r.steward_rev ?? "0"]))))
+        .when(canCheck, (el) => el.child(btn("fb-check", this.busy.check ? "Checking…" : "Check PR", true, (_e, cx) => this.queueAction(cx, "check", 'pr-steward reconcile "$1" "$2" "$3"', [r.dir, r.pr, r.steward_rev ?? "0"]))))
+        .when(watching(r) && r.watcher_health !== "missing" && r.stop_requested, (el) => el.child(div().text_size(10).text_color(t.dim).child("Stopping at next poll")))
+        .when(watching(r) && r.watcher_health !== "missing" && !!r.pr && !r.stop_requested, (el) => el.child(btn("fb-stop", this.busy.stop ? "Stopping…" : "Stop monitoring", false, (_e, cx) => this.queueAction(cx, "stop", 'pr-steward stop "$1" "$2" "$3"', [r.dir, r.pr, r.steward_rev ?? "0"]))))
         .when(canAnswer, (el) => el.child(btn("fb-answer", this.busy.answer ? "Resuming…" : "Answer and resume", true, (_e, cx) => !this.busy.answer && this.resume(cx)))));
   }
 
