@@ -108,13 +108,23 @@ valid_dir() { [[ "${1:-}" == "$base"/*/runs/* && -f "$1/state.md" ]] || die "not
 get() { valid_dir "$1"; K="$2" awk 'BEGIN{k=ENVIRON["K"]} index($0,k": ")==1{print substr($0,length(k)+3); exit}' "$1/state.md"; }
 
 set_state() {
-  local d="$1" kv k v; shift
+  local d="$1" kv lockfd tmp; shift
   valid_dir "$d"
   for kv in "$@"; do
     [[ "$kv" == [a-z_]([a-z0-9_])#=* ]] || die "set needs key=value, key is lowercase letters, digits and _: $kv"
-    k="${kv%%=*}"; v="${kv#*=}"; v="${v//$'\n'/ }"
-    K="$k" V="$v" awk 'BEGIN{k=ENVIRON["K"];v=ENVIRON["V"]} index($0,k": ")==1{print k": "v;d=1;next} {print} END{if(!d)print k": "v}' "$d/state.md" > "$d/state.md.tmp" && mv "$d/state.md.tmp" "$d/state.md"
   done
+  zmodload zsh/system
+  # Lock a stable inode: publishing replaces state.md itself.
+  : >> "$d/.state.lock"
+  zsystem flock -f lockfd "$d/.state.lock"
+  tmp="$(mktemp "$d/state.md.XXXXXX")"
+  print -rl -- "${@//$'\n'/ }" | awk -F': ' '
+    NR==FNR { i=index($0,"="); updates[substr($0,1,i-1)]=substr($0,i+1); next }
+    $1 in updates { print $1 ": " updates[$1]; delete updates[$1]; next }
+    { print }
+    END { for (k in updates) print k ": " updates[k] }
+  ' - "$d/state.md" > "$tmp" && mv "$tmp" "$d/state.md" || { rm -f "$tmp"; die "cannot update $d/state.md"; }
+  zsystem flock -u $lockfd
 }
 
 new_run() {
@@ -163,14 +173,28 @@ gc_runs() {
 }
 
 worktree() {
-  local d="${1:-}" br="${2:-}" common main p from
+  local d="${1:-}" br="${2:-}" common main p from r lockfd owner
   valid_dir "$d"
   [[ "$br" == [A-Za-z0-9]([A-Za-z0-9._/-])# ]] || die "branch is letters, digits, . _ / -: $br"
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "not in a git repo"
   [[ "${common:t}" == .git ]] || die "no main checkout (bare repo): $common"
   main="${common:h}"
-  # A worktree that already has the branch is this run's (resume, fix rounds).
+  r="$(root)"
+  [[ "${d:A:h:h}" == "${r:A}" ]] || die "run belongs to a different repository"
+  # Serialize discovery through recording ownership, even when git has nothing to create.
+  zmodload zsh/system
+  : >> "$r/.worktree.lock"
+  zsystem flock -f lockfd "$r/.worktree.lock"
   p="$(git worktree list --porcelain | B="refs/heads/$br" awk '/^worktree /{w=substr($0,10)} $0=="branch "ENVIRON["B"]&& !f{print w; f=1}')"
+  [[ -z "$p" || "$p" == "$main/.worktree/"* ]] || die "$br is checked out outside managed worktrees: $p"
+  owner="$(SELF="${d:A}/state.md" BR="$br" WT="${p:-$main/.worktree/$(slugify "$br")}" awk '
+    FNR==1 { active=claimed=0 }
+    FILENAME==ENVIRON["SELF"] { next }
+    /^status: running$/ || /^steward: (watching|fixing)/ { active=1 }
+    $0=="branch: "ENVIRON["BR"] || $0=="worktree: "ENVIRON["WT"] { claimed=1 }
+    active && claimed { print FILENAME; exit }
+  ' "${r:A}"/runs/*/state.md)"
+  [[ -z "$owner" ]] || die "$br is owned by another run: ${owner:h}"
   if [[ -z "$p" ]]; then
     p="$main/.worktree/$(slugify "$br")"
     [[ ! -e "$p" ]] || die "$p exists on another branch: pick another branch name"
