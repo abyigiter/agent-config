@@ -129,10 +129,14 @@ if [[ "${1:-}" == close ]]; then
 fi
 
 all=("$@") nowait=0 fresh=0
+guard=()
 while [[ "${1:-}" == --* && "$1" != "--" ]]; do
   case "$1" in
     --fresh) fresh=1; shift ;;
     --no-wait) nowait=1; shift ;;
+    --expected-pr)
+      [[ $# -ge 3 && -n "$2" && "$3" == <-> ]] || exit 2
+      guard=("$2" "$3"); shift 3 ;;
     *) print -u2 "hc-agent: unknown flag $1"; exit 2 ;;
   esac
 done
@@ -155,6 +159,14 @@ run_dir="${prompt_file:a:h}"
 if [[ "$role" == steward && "$run_dir" == */steward/round-* ]]; then
   run_dir="${run_dir:h:h}"
 fi
+dispatch=(hc)
+guarded_set=()
+if (( ${#guard} )); then
+  [[ "$role" == steward ]] || exit 2
+  watcher=(python3 -B "${0:A:h}/factory_budget.py" "${run_dir:h:h}" "$run_dir" --steward "${guard[@]}")
+  dispatch=("${watcher[@]}" --hc)
+  guarded_set=("expected_pr=$guard[1]" "expected_rev=$guard[2]")
+fi
 task_deadline=""
 if [[ -f "$run_dir/state.md" || -f "${run_dir:h:h}/factory.sqlite3" ]]; then
   case "$role" in
@@ -162,7 +174,7 @@ if [[ -f "$run_dir/state.md" || -f "${run_dir:h:h}/factory.sqlite3" ]]; then
     worker|worker-*) charge=worker ;;
     *) charge=check ;;
   esac
-  task_deadline="$("${0:A:h}/agent-state" budget "$run_dir" "$charge")" || exit $?
+  task_deadline="$("${0:A:h}/agent-state" budget "$run_dir" "$charge" "${guard[@]}")" || exit $?
 fi
 
 # A blocker is cheaper reported than found by the idle nudge.
@@ -184,7 +196,7 @@ if [[ -n "$t" ]]; then
   check_stuck
   reports "$t" && { hc wait "$t" --timeout "${HC_AGENT_TIMEOUT:-3600}" >/dev/null 2>&1 || true; }
   check_stuck
-  hc send "$t" "$prompt" >/dev/null || { print -u2 "hc-agent: could not send the task to $t. Last screen:"; hc read "$t" | tail -40 >&2; exit 1; }
+  "${dispatch[@]}" send "$t" "$prompt" >/dev/null || { print -u2 "hc-agent: could not send the task to $t. Last screen:"; hc read "$t" | tail -40 >&2; exit 1; }
   print -u2 "hc-agent: $role reused ($t)"
 else
   # hc run starts it as a helper of the main session (--parent), without a pane: open it from the agents list.
@@ -196,12 +208,16 @@ else
   typeset -a name_args=(--name "$role")
   [[ "${1:t}" == codex ]] && name_args=()
   # Detached helpers do not share the main command's process group.
-  if [[ -n "$task_deadline" ]]; then
+  if (( ${#guard} )); then
+    mode=--
+    [[ -z "$task_deadline" ]] || mode=--helper
+    set -- "${watcher[@]}" "$mode" "$@"
+  elif [[ -n "$task_deadline" ]]; then
     set -- python3 -B "${0:A:h}/factory_budget.py" "${run_dir:h:h}" "$run_dir" --helper "$@"
   fi
-  t="$(hc run --bg --parent "$main" --no-notify --outlive-parent --label "hc-agent.role=$role" -- \
-    zsh -c 'export HC_AGENT_ROLE="$1" HC_AGENT_OUT="$2" HC_AGENT_MAIN="$3" && shift 3 && exec "$@"' _ "$role" "$out" "$main" "$@" "${name_args[@]}" -- "$prompt" \
-    | python3 -c 'import sys, json; print(json.load(sys.stdin)["address"])')"
+  launched="$("${dispatch[@]}" run --bg --parent "$main" --no-notify --outlive-parent --label "hc-agent.role=$role" -- \
+    zsh -c 'export HC_AGENT_ROLE="$1" HC_AGENT_OUT="$2" HC_AGENT_MAIN="$3" && shift 3 && exec "$@"' _ "$role" "$out" "$main" "$@" "${name_args[@]}" -- "$prompt")" || exit $?
+  t="$(python3 -c 'import sys, json; print(json.load(sys.stdin)["address"])' <<<"$launched")"
   if [[ -n "$task_deadline" ]]; then print -r -- "$t" > "$run_dir/.$role.helper"; fi
   print -u2 "hc-agent: $role started as $t, a helper of $main"
 fi
@@ -231,7 +247,7 @@ until [[ -s "$out" ]]; do
       if (( nudged )); then
         print -u2 "hc-agent: $t went idle without writing $out. Last screen:"; hc read "$t" | tail -40 >&2; exit 1
       fi
-      hc send "$t" "You stopped without writing your report. Write your complete final report to $out now." >/dev/null
+      "${dispatch[@]}" send "$t" "You stopped without writing your report. Write your complete final report to $out now." >/dev/null
       nudged=1 since=$now idle_at=""
     fi
   else idle_at=""; fi
@@ -250,7 +266,7 @@ reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
 validator="${0:A:h}/role-result"
 if [[ "$prompt" == *'fenced json block'* ]] && ! why="$("$validator" "$out" 2>&1 >/dev/null)"; then
   before="$(<"$out")"
-  if [[ ! -x "$validator" ]] || ! hc send "$t" "Your report $out has no valid result block (${why#role-result: }). Append the fenced json block your task asked for to the end of $out now; keep the rest of the file." >/dev/null; then
+  if [[ ! -x "$validator" ]] || ! "${dispatch[@]}" send "$t" "Your report $out has no valid result block (${why#role-result: }). Append the fenced json block your task asked for to the end of $out now; keep the rest of the file." >/dev/null; then
     print -u2 "hc-agent: cannot request a correction for $role: $why"
     close_done
     exit 1
@@ -268,7 +284,7 @@ fi
 if [[ -f "$run_dir/state.md" ]] && command -v agent-state >/dev/null; then
   k="${role//-/_}_secs"
   prev="$(agent-state get "$run_dir" "$k" 2>/dev/null || true)"
-  agent-state set "$run_dir" "$k=$(( ${prev:-0} + SECONDS - started ))" 2>/dev/null || true
+  "${0:A:h}/agent-state" set "$run_dir" "${guarded_set[@]}" "$k=$(( ${prev:-0} + SECONDS - started ))" 2>/dev/null || true
 fi
 blocked="$(grep -E '^[[:space:]*_`-]*Blocked:' "$out" | tail -1 | sed -E 's/^[^B]*//; s/[`*_]//g' || true)"
 [[ -n "$blocked" && ! "$blocked" =~ '^Blocked: *(none|no|n/a)\.? *$' ]] && print -u2 "hc-agent: $role $blocked"

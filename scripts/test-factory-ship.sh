@@ -38,6 +38,9 @@ elif args[:2] == ["pr","create"]:
     mutate("pr")
     print("https://github.com/o/r/pull/1")
 elif args[:2] == ["run","view"]:
+    if Path("switch-pr").exists():
+        import subprocess
+        subprocess.run(["agent-state","set",Path("switch-pr").read_text(),"pr=2"], check=True)
     print(json.dumps(dict(attempt=int(Path("attempt").read_text()), headSha="abc")))
 elif args[:2] == ["run","rerun"]:
     mutate("rerun")
@@ -177,5 +180,24 @@ else:
     assert (base/"calls").read_text().splitlines() == ["pr","reply","resolve","reply","resolve","reopen","comment","rerun"]
     with sqlite3.connect(root/"factory.sqlite3") as db:
         assert db.execute("SELECT count(*) FROM actions WHERE state='done'").fetchone()[0] == 7
+        actions = db.execute("SELECT count(*) FROM actions").fetchone()[0]
     print("ok   missing proof blocks replay, a newer workflow attempt confirms it")
+
+    run("agent-state","set",directory,"pr=1")
+    revision = run("agent-state","get",directory,"steward_rev")
+    ship("--expected-pr","9",revision,"push","feat/test",sha,code=4)
+    (repo/"switch-pr").write_text(str(directory))
+    calls = (base/"calls").read_text()
+    ship("--expected-pr","1",revision,"rerun","123","abc",code=4)
+    assert run("agent-state","get",directory,"pr") == "2"
+    run("agent-state","set",directory,"pr=1")
+    with sqlite3.connect(root/"factory.sqlite3") as db:
+        db.execute("INSERT INTO budgets(dir,deadline) VALUES(?,1)", (str(directory),))
+    ship("--expected-pr","1",revision,"push","feat/test",sha,code=4)
+    assert run("agent-state","get",directory,"status") == "running"
+    assert not run("agent-state","get",directory,"budget_block")
+    assert (base/"calls").read_text() == calls
+    with sqlite3.connect(root/"factory.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM actions").fetchone()[0] == actions
+    print("ok   reassignment before or during a probe prevents stale shipping and reservations")
 PY

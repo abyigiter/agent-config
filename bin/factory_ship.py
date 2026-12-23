@@ -1,4 +1,5 @@
 """Record shipping intent before dispatch. A missing acknowledgement is never permission to replay."""
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -9,7 +10,8 @@ import subprocess
 import sys
 import time
 
-from factory_state import check_directory, connect, event, project, read_run, update_run
+from factory_state import (Blocked, budget_main, check_directory, check_pr, connect, event,
+                           pr_lock, project, read_run, update_run)
 
 
 def output(*args):
@@ -170,10 +172,17 @@ def dispatch(op, args, request, body):
 
 def ship(root, directory, op, *args):
     check_directory(root, directory)
+    expected = revision = None
+    if op == "--expected-pr":
+        expected, revision, op, *args = args
+        if not expected:
+            raise ValueError("missing expected PR")
     if Path(output(str(Path(__file__).with_name("agent-state")), "root")).resolve() != root.resolve():
         raise ValueError("checkout does not match the shipping run")
+    budget_main(root, directory, "check", expected, revision)
     db = connect(root)
     fields, _ = read_run(db, directory)
+    check_pr(fields, expected, revision)
     identity = prepare(op, args)
     if op in ("pr", "push"):
         protected = default_branches()
@@ -182,7 +191,9 @@ def ship(root, directory, op, *args):
     if op in ("pr", "push") and fields.get("branch") != args[0]:
         with db:
             db.execute("BEGIN IMMEDIATE")
-            current = read_run(db, directory)[0].get("branch")
+            fields, _ = read_run(db, directory)
+            check_pr(fields, expected, revision)
+            current = fields.get("branch")
             if current not in (None, "", args[0]) and current not in protected:
                 raise ValueError("branch does not match the shipping run")
             update_run(db, directory, {"branch": args[0]})
@@ -191,15 +202,18 @@ def ship(root, directory, op, *args):
     key = hashlib.sha256(f"{root.name}:{op}:{target}".encode()).hexdigest()
     locks = root / ".ship"
     locks.mkdir(exist_ok=True)
-    with (locks / key).open("a") as lock:
+    with (locks / key).open("a") as lock, ExitStack() as guards:
         fcntl.lockf(lock, fcntl.LOCK_EX)
         prior = db.execute("SELECT * FROM actions WHERE key=?", (key,)).fetchone()
         if prior and prior["state"] == "done" and op != "resolve":
             if op == "pr":
-                with db:
+                with pr_lock(directory), db:
                     db.execute("BEGIN IMMEDIATE")
+                    check_pr(read_run(db, directory)[0], expected, revision)
                     update_run(db, directory, {"pr": prior["pr"]})
                 project(db, root, directory)
+            elif expected is not None:
+                check_pr(read_run(db, directory)[0], expected, revision)
             return json.loads(prior["result"])
         request = json.loads(prior["request"]) if prior else {"dir": directory, "args": args}
         if op == "pr":
@@ -212,6 +226,9 @@ def ship(root, directory, op, *args):
             body = Path(args[-1]).read_text().strip()
             if not body or "\0" in body:
                 raise ValueError("empty or invalid body file")
+        if expected is not None or op == "pr":
+            guards.enter_context(pr_lock(directory))
+            check_pr(read_run(db, directory)[0], expected, revision)
         if not prior:
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -241,7 +258,7 @@ def ship(root, directory, op, *args):
 if __name__ == "__main__":
     try:
         print(json.dumps(ship(Path(sys.argv[1]), *sys.argv[2:])))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as err:
+    except (Blocked, OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as err:
         reason = f"{err.cmd[0]} exited {err.returncode}" if isinstance(err, subprocess.CalledProcessError) else err
         print(f"agent-ship: blocked: {reason}", file=sys.stderr)
         sys.exit(4)

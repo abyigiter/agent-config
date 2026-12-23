@@ -1,6 +1,6 @@
 """Per-repository Factory storage. Legacy files are imported only on the first write."""
 import fcntl
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -158,15 +158,60 @@ def connect(root, *, readonly=False):
     return db
 
 
+def read_snapshot(db):
+    runs = {d: (json.loads(data), updated) for d, data, updated in db.execute("SELECT * FROM runs")}
+    jobs = {row["id"]: dict(row) for row in db.execute("SELECT * FROM jobs")}
+    return runs, jobs, db.execute("SELECT path FROM checkout").fetchone()[0]
+
+
 def snapshot(root):
     db = connect(root, readonly=True)
     if db is None:
         return legacy(root)
     try:
         db.execute("BEGIN")
-        runs = {d: (json.loads(data), updated) for d, data, updated in db.execute("SELECT * FROM runs")}
-        jobs = {row["id"]: dict(row) for row in db.execute("SELECT * FROM jobs")}
-        return runs, jobs, db.execute("SELECT path FROM checkout").fetchone()[0]
+        return read_snapshot(db)
+    finally:
+        db.close()
+
+
+def is_paused(db):
+    """Pause state is the latest queue.paused/queue.resumed event, defaulting to active."""
+    row = db.execute("SELECT kind FROM events WHERE kind IN ('queue.paused','queue.resumed')"
+                     " ORDER BY id DESC LIMIT 1").fetchone()
+    return row is not None and row[0] == "queue.paused"
+
+
+def pending_revisions(db):
+    # A job can return to pending with the same ID and task after an answer or recovery.
+    return dict(db.execute("SELECT item, CAST(MAX(id) AS TEXT) FROM events "
+                           "WHERE kind IN ('queue.added','queue.pending') GROUP BY item"))
+
+
+def pending_revision(db, item):
+    return pending_revisions(db).get(item, "0")
+
+
+def board_snapshot(root):
+    """Runs, jobs, checkout, pause, metadata and budgets in one read transaction.
+
+    File-only and v1 repositories are read without creating or migrating anything."""
+    db = connect(root, readonly=True)
+    if db is None:
+        runs, jobs, repo = legacy(root)
+        return {"runs": runs, "jobs": jobs, "repo": repo, "paused": False, "meta": {}, "budgets": {}}
+    try:
+        db.execute("BEGIN")
+        runs, jobs, repo = read_snapshot(db)
+        revisions = pending_revisions(db)
+        for item, job in jobs.items():
+            job["revision"] = revisions.get(item, "0")
+        paused = is_paused(db)
+        meta, budgets = {}, {}
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+            meta = {row["item"]: dict(row) for row in db.execute("SELECT * FROM job_meta")}
+            budgets = {row["dir"]: dict(row) for row in db.execute("SELECT * FROM budgets")}
+        return {"runs": runs, "jobs": jobs, "repo": repo, "paused": paused, "meta": meta, "budgets": budgets}
     finally:
         db.close()
 
@@ -198,8 +243,32 @@ def project(db, root, directory):
             atomic_file(path, text, updated)
 
 
+@contextmanager
+def pr_lock(directory):
+    # Serialize PR reassignment with dispatch without holding SQLite across network calls.
+    with (Path(directory) / ".pr.lock").open("a") as lock:
+        fcntl.lockf(lock, fcntl.LOCK_EX)
+        yield
+
+
+def check_pr(fields, expected, revision=None):
+    if expected is not None and fields.get("pr") != expected:
+        raise ValueError("PR changed while monitoring")
+    if revision is not None and (fields.get("steward_rev") or "0") != revision:
+        raise ValueError("watcher changed while monitoring")
+
+
 def update_run(db, directory, changes, *, create=False):
     fields = {} if create else read_run(db, directory)[0]
+    check_pr(fields, changes.pop("expected_pr", None), changes.pop("expected_rev", None))
+    if "pr" in changes and changes["pr"] != fields.get("pr") and fields.get("pr"):
+        # Preserve the run's round budget, but never carry a pending reply to a new PR.
+        changes["steward_rev"] = str(int(fields.get("steward_rev") or "0") + 1)
+        if not fields.get("steward_first_pr"):
+            changes["steward_first_pr"] = fields["pr"]
+        for key in ("pr_outcome", "steward", "steward_post", "steward_terminal"):
+            if fields.get(key):
+                changes.setdefault(key, "")
     if "status" in changes:
         old, new = fields.get("status"), changes["status"]
         if fields.get("budget_block") and new != "blocked":
@@ -244,13 +313,14 @@ def block(db, directory, reason):
     event(db, "budget.blocked", directory, reason=reason)
 
 
-def budget_main(root, directory, sub):
+def budget_main(root, directory, sub, expected=None, revision=None):
     check_directory(root, directory)
     db = connect(root)
     blocked = None
     with db:
         db.execute("BEGIN IMMEDIATE")
         fields, _ = read_run(db, directory)
+        check_pr(fields, expected, revision)
         row = db.execute("SELECT * FROM budgets WHERE dir=?", (directory,)).fetchone()
         if not row:
             return
@@ -342,7 +412,8 @@ def main(root, cmd, *args):
         changes[key] = value.replace("\n", " ")
     db = connect(root)
     dirty = [directory]
-    with db:
+    reassign = cmd == "set" and ("pr" in changes or "steward_rev" in changes)
+    with (pr_lock(directory) if reassign else nullcontext()), db:
         db.execute("BEGIN IMMEDIATE")
         if cmd == "create":
             for d, data in db.execute("""SELECT dir,fields FROM runs WHERE updated < ?
