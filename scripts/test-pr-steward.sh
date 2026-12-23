@@ -21,7 +21,18 @@ case "$1" in
         if [[ -f "$FAKE/fail-resolve" ]] && [[ "$*" == *"t=$(<"$FAKE/fail-resolve")"* ]]; then
           echo '{"errors":[{"message":"resolve boom"}]}'; exit 0
         fi
-        echo '{"data":{"resolveReviewThread":{"thread":{"id":"THREAD1"}}}}'; exit 0
+        echo '{"data":{"resolveReviewThread":{"thread":{"id":"THREAD1","comments":{"nodes":[{"databaseId":303}]}}}}}'; exit 0
+      fi
+      if [[ "$*" == *'node(id:'* ]]; then
+        id=101 thread=THREAD1 resolved=false extra=""
+        [[ "$*" != *t=THREAD2* ]] || { id=202; thread=THREAD2; }
+        [[ ! -f "$FAKE/resolved" ]] || resolved=true
+        if [[ -f "$AGENT_STATE_DIR/posted-$id" ]]; then
+          extra=',{"databaseId":303,"viewerDidAuthor":true,"body":"<!-- agent-ship:'"$thread:$id"' -->"}'
+        fi
+        [[ ! -f "$FAKE/new-comment" ]] || extra+=',{"databaseId":304,"viewerDidAuthor":false,"body":"wait"}'
+        printf '{"data":{"node":{"isResolved":%s,"root":{"nodes":[{"databaseId":%d}]},"comments":{"nodes":[{"databaseId":%d,"viewerDidAuthor":false,"body":"fix"}%s]}}}}\n' "$resolved" "$id" "$id" "$extra"
+        exit 0
       fi
       log "threads-query"
       cat "$FAKE/threads.json"; exit 0
@@ -29,6 +40,9 @@ case "$1" in
     if [[ "$2" == -X ]]; then
       log "post $*"
       if [[ -f "$FAKE/fail-post" ]]; then echo "post boom" >&2; exit 1; fi
+      [[ "$*" =~ comments/([0-9]+)/replies ]]
+      touch "$AGENT_STATE_DIR/posted-${BASH_REMATCH[1]}"
+      echo '{"id":303}'
       exit 0
     fi
     ;;
@@ -76,6 +90,8 @@ cat >"$F/threads.json" <<'EOF'
 EOF
 
 watch() {
+  # Each scenario reuses the same remote thread IDs.
+  AGENT_STATE_DIR="$(mktemp -d "$F/state.XXXXXX")"
   rm -f "$F/gh.log" "$F/viewed" "$F/fail-resolve" "$F/fail-post" "$F/replies.json"
   d="$("$here/bin/agent-state" run implement "steward test")"
   "$here/bin/agent-state" set "$d" pr=1 steward_cwd="$F/work"
@@ -114,3 +130,76 @@ watch "[$first,${second/false/true}]" fail-resolve
 [[ "$result" == blocked && "$(<"$seen")" == "THREAD1:101" ]]
 grep -q 'reply posted but resolving failed' "$d/steward/report.md"
 echo "ok   failed resolution preserves earlier success and reports the partial post"
+
+mv "$F/viewed" "$F/new-comment"
+PATH="$F/bin:$PATH" FAKE="$F" PR_STEWARD_POLL=1 "$here/bin/pr-steward" watch "$d"
+[[ "$(<"$seen")" == "THREAD1:101" && "$(grep -c '^resolve ' "$F/gh.log")" == 2 ]]
+grep -q "thread has changed" "$d/steward/report.md"
+mv "$F/new-comment" "$F/checked"
+mv "$F/viewed" "$F/resolved"
+PATH="$F/bin:$PATH" FAKE="$F" PR_STEWARD_POLL=1 "$here/bin/pr-steward" watch "$d"
+[[ "$(<"$seen")" == $'THREAD1:101\nTHREAD2:202' ]]
+[[ "$(grep -c '^post ' "$F/gh.log")" == 2 ]]
+echo "ok   restart confirms resolution without repeating either reply"
+
+# Drive both post-ship launch paths without contacting a model or creating a real commit.
+mkdir "$F/cli"
+cp "$here/bin/pr-steward" "$F/cli/"
+for tool in agent-state factory_budget.py role-result; do
+  ln -s "$here/bin/$tool" "$F/cli/$tool"
+done
+cat > "$F/cli/role-agent" <<'EOF'
+#!/bin/sh
+echo reviewer >> "$FAKE/launched"
+exec sleep 10
+EOF
+cat > "$F/cli/pi" <<'EOF'
+#!/bin/sh
+echo worker >> "$FAKE/launched"
+if [ "$SLOW" = worker ]; then exec sleep 10; fi
+exec "$FAKE/bin/pi" "$@"
+EOF
+cat > "$F/cli/git" <<'EOF'
+#!/bin/sh
+if [ "$1" = rev-list ]; then echo 1; exit 0; fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$F/cli/"{role-agent,pi,git}
+REAL_GIT="$(command -v git)"
+export REAL_GIT
+for slow in worker reviewer; do
+  mv "$F/viewed" "$F/previous-$slow"
+  d="$("$here/bin/agent-state" run implement "bounded $slow")"
+  "$here/bin/agent-state" set "$d" pr=1 steward_cwd="$F/work" status=done
+  python3 - "$d" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
+    db.execute("INSERT INTO budgets(dir,max_seconds) VALUES(?,3)", (sys.argv[1],))
+PY
+  PATH="$F/cli:$F/bin:$PATH" FAKE="$F" SLOW="$slow" FAKE_REPLIES_PATH="$d/steward/round-1/replies.json" \
+    PR_STEWARD_POLL=1 "$F/cli/pr-steward" watch "$d"
+  [[ "$(tail -1 "$F/launched")" == "$slow" ]]
+  [[ "$("$here/bin/agent-state" get "$d" steward)" == blocked ]]
+  [[ "$("$here/bin/agent-state" get "$d" status)" == "done" ]]
+  grep -q 'budget.blocked' <("$here/bin/agent-state" events "$d")
+  echo "ok   steward $slow timeout preserves completed task"
+done
+
+d="$("$here/bin/agent-state" run implement "headless watcher")"
+"$here/bin/agent-state" set "$d" pr=1
+python3 - "$d" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
+    db.execute("INSERT INTO budgets(dir,max_seconds) VALUES(?,30)", (sys.argv[1],))
+PY
+touch "$F/viewed"
+PATH="$F/bin:$PATH" FAKE="$F" PR_STEWARD_POLL=1 \
+  python3 -B "$here/bin/factory_budget.py" "$(dirname "$(dirname "$d")")" "$d" --task "$here/bin/pr-steward" start "$d"
+for _ in {1..60}; do
+  if grep -q '^steward: done' "$d/state.md"; then break; fi
+  sleep .1
+done
+grep -q '^steward: done' "$d/state.md"
+echo "ok   headless watcher survives normal task cleanup and observes PR closure"

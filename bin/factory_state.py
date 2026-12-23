@@ -73,6 +73,7 @@ def initialize(db, root, locks):
                 run TEXT, item TEXT, data TEXT NOT NULL)""")
     db.execute("CREATE TABLE checkout(path TEXT, root TEXT NOT NULL)")
     db.execute("INSERT INTO checkout VALUES(?,?)", (repo, str(root.resolve())))
+    create_v2_tables(db)
     for directory, (fields, updated) in runs.items():
         db.execute("INSERT INTO runs VALUES(?,?,?)", (directory, json.dumps(fields), updated))
         event(db, "run.imported", directory, status=fields.get("status"))
@@ -97,7 +98,26 @@ def initialize(db, root, locks):
         event(db, "queue.imported", job["run"], item, state=job["state"], reason=job["reason"])
     if legacy(root) != (runs, jobs, repo):
         raise ValueError("legacy state changed during migration, retry with old runners stopped")
-    db.execute("PRAGMA user_version=1")
+    db.execute("PRAGMA user_version=2")
+
+
+def create_v2_tables(db):
+    db.execute("""CREATE TABLE job_meta(item TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+                paths TEXT NOT NULL, provider TEXT, max_seconds INTEGER, max_retries INTEGER,
+                max_reviews INTEGER, max_usd REAL)""")
+    db.execute("""CREATE TABLE budgets(dir TEXT PRIMARY KEY REFERENCES runs(dir), max_seconds INTEGER,
+                max_retries INTEGER, max_reviews INTEGER, max_usd REAL, started REAL, deadline REAL,
+                retries INTEGER NOT NULL DEFAULT 0, reviews INTEGER NOT NULL DEFAULT 0,
+                worker_started INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("""CREATE TABLE actions(key TEXT PRIMARY KEY, repo TEXT NOT NULL, op TEXT NOT NULL,
+                target TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, result TEXT,
+                pr TEXT, updated REAL NOT NULL)""")
+
+
+def migrate_v2(db):
+    # v1 gained no tables beyond initialize's; v2 adds job metadata, budgets and shipping actions.
+    create_v2_tables(db)
+    db.execute("PRAGMA user_version=2")
 
 
 def connect(root, *, readonly=False):
@@ -120,7 +140,18 @@ def connect(root, *, readonly=False):
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("PRAGMA user_version").fetchone()[0]:
                 initialize(db, root, locks)
-    elif version != 1:
+    elif version == 1:
+        # v1 read-only snapshots (board, list, stats) keep working without the v2 tables.
+        if not readonly:
+            # A v1 database copied under another root must not be migrated into it.
+            if db.execute("SELECT root FROM checkout").fetchone()[0] != str(root.resolve()):
+                raise ValueError(f"database belongs to a different state root: {path}")
+            with (root / ".factory.lock").open("a") as lock, db:
+                fcntl.lockf(lock, fcntl.LOCK_EX)
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                    migrate_v2(db)
+    elif version != 2:
         raise ValueError(f"unsupported Factory schema {version} in {root}")
     if db.execute("SELECT root FROM checkout").fetchone()[0] != str(root.resolve()):
         raise ValueError(f"database belongs to a different state root: {path}")
@@ -171,6 +202,11 @@ def update_run(db, directory, changes, *, create=False):
     fields = {} if create else read_run(db, directory)[0]
     if "status" in changes:
         old, new = fields.get("status"), changes["status"]
+        if fields.get("budget_block") and new != "blocked":
+            raise ValueError("cannot resume or finish a budget-blocked run")
+        if old == "running" and new == "done" and db.execute(
+                "SELECT 1 FROM budgets WHERE dir=? AND deadline<=?", (directory, time.time())).fetchone():
+            raise ValueError("duration limit reached")
         allowed = {None: ("running",), "running": ("done", "failed", "blocked", "abandoned"),
                    "blocked": ("running", "done", "failed"), "failed": ("running",)}
         if old != new and new not in allowed.get(old, ()):
@@ -185,6 +221,74 @@ def update_run(db, directory, changes, *, create=False):
     event(db, "run.created" if create else "run.updated", directory, changes=changes)
 
 
+class Blocked(Exception):
+    """A budget boundary refused work; the launcher maps it to exit 4."""
+
+
+def bind_budget(db, directory, item):
+    meta = db.execute("SELECT * FROM job_meta WHERE item=?", (item,)).fetchone()
+    if not meta:
+        return
+    db.execute("INSERT OR IGNORE INTO budgets(dir,max_seconds,max_retries,max_reviews,max_usd)"
+               " VALUES(?,?,?,?,?)", (directory, meta["max_seconds"], meta["max_retries"],
+                                       meta["max_reviews"], meta["max_usd"]))
+
+    event(db, "budget.bound", directory, item, max_seconds=meta["max_seconds"],
+          max_retries=meta["max_retries"], max_reviews=meta["max_reviews"], max_usd=meta["max_usd"])
+
+
+def block(db, directory, reason):
+    fields, _ = read_run(db, directory)
+    if fields.get("status") == "running":
+        update_run(db, directory, {"status": "blocked", "budget_block": reason})
+    event(db, "budget.blocked", directory, reason=reason)
+
+
+def budget_main(root, directory, sub):
+    check_directory(root, directory)
+    db = connect(root)
+    blocked = None
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        fields, _ = read_run(db, directory)
+        row = db.execute("SELECT * FROM budgets WHERE dir=?", (directory,)).fetchone()
+        if not row:
+            return
+        now = time.time()
+        deadline = row["deadline"]
+        if row["max_usd"] is not None:
+            blocked = "dollar cap unsupported: requested dollar cap cannot be guaranteed"
+        elif sub == "expire" or (deadline is not None and now >= deadline):
+            blocked = "duration limit reached"
+        elif fields.get("budget_block"):
+            blocked = fields["budget_block"]
+        elif sub == "start" and deadline is None and row["max_seconds"] is not None:
+            deadline = now + row["max_seconds"]
+            db.execute("UPDATE budgets SET started=?, deadline=? WHERE dir=?", (now, deadline, directory))
+            event(db, "budget.started", directory, deadline=deadline)
+        elif sub in ("worker", "retry", "review"):
+            if sub == "worker":
+                if not row["worker_started"]:
+                    db.execute("UPDATE budgets SET worker_started=1 WHERE dir=?", (directory,))
+                    event(db, "budget.worker", directory)
+                    return deadline
+                sub = "retry"
+            counter = "retries" if sub == "retry" else "reviews"
+            limit = row["max_" + counter]
+            if limit is not None and row[counter] >= limit:
+                blocked = f"{sub} limit reached"
+            else:
+                db.execute(f"UPDATE budgets SET {counter}={counter}+1 WHERE dir=?", (directory,))
+                event(db, f"budget.{sub}", directory)
+        if blocked:
+            block(db, directory, blocked)
+    # Raising inside the transaction would discard the block.
+    if blocked:
+        project(db, root, directory)
+        raise Blocked(blocked)
+    return deadline
+
+
 def history(root, directory=None):
     db = connect(root, readonly=True)
     if db is not None:
@@ -193,12 +297,17 @@ def history(root, directory=None):
 
 
 def main(root, cmd, *args):
-    if args and cmd in ("create", "set", "events", "get", "owner"):
+    if args and cmd in ("create", "set", "events", "get", "owner", "budget"):
         directory = str(Path(args[0]))
         check_directory(root, directory)
         args = (directory, *args[1:])
     if cmd == "events":
         return history(root, *args)
+    if cmd == "budget":
+        deadline = budget_main(root, *args)
+        if deadline is not None:
+            print(deadline)
+        return
     if cmd == "get":
         directory, key = args
         db = connect(root, readonly=True)
@@ -250,6 +359,7 @@ def main(root, cmd, *args):
             if bound.rowcount != 1:
                 raise ValueError(f"lost claim for {item}")
             event(db, "queue.bound", directory, item)
+            bind_budget(db, directory, item)
     for d in dirty:
         if Path(d).is_dir():
             project(db, root, d)
@@ -258,6 +368,9 @@ def main(root, cmd, *args):
 if __name__ == "__main__":
     try:
         main(Path(sys.argv[1]), *sys.argv[2:])
+    except Blocked as err:
+        print(f"agent-state: {err}", file=sys.stderr)
+        sys.exit(4)
     except (ValueError, KeyError, OSError, sqlite3.Error) as err:
         print(f"agent-state: {err}", file=sys.stderr)
         sys.exit(2)

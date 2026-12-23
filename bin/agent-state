@@ -24,6 +24,11 @@
 #   agent-state set <dir> key=value ...    update state.md
 #   agent-state get <dir> <key>            print a state.md value
 #   agent-state events [<dir>]             JSON lines for this repository or a single run
+#   agent-state budget <dir> check|worker|retry|review   check limits or charge a launch
+#   agent-state ship <dir> push <branch> <sha> | pr <head> <base> <title> <body-file>
+#   agent-state ship <dir> reply <owner/repo> <pr> <thread> <comment> <body-file>
+#   agent-state ship <dir> comment <owner/repo> <pr> <source-ids> <body-file>
+#   agent-state ship <dir> resolve <thread> <trigger> <latest-comment> | rerun <run-id> <sha>
 #   agent-state check <dir> -- <cmd...>    run cmd, append it, its output tail and exit code to <dir>/checks.txt, exit with its code
 #   agent-state precheck <dir> -- <cmd...> check a planned check without running it: the program is on PATH and, for
 #                                          make, `make -n` accepts the directory and target; appends the result to
@@ -244,6 +249,15 @@ case "$cmd" in
   worktree) (( $# == 2 )) || usage; worktree "$@" ;;
   prune) prune "$@" ;;
   get) (( $# == 2 )) || usage; get "$@" ;;
+  budget)
+    (( $# == 2 )) && [[ "$2" == (check|worker|retry|review) ]] || usage
+    valid_dir "$1"
+    store "${1:h:h}" budget "$1" "$2" ;;
+  ship)
+    (( $# >= 3 )) || usage
+    valid_dir "$1"
+    store "${1:h:h}" budget "$1" check >/dev/null || exit $?
+    python3 -B "${storage:h}/factory_ship.py" "${1:h:h}" "$@" ;;
   events) (( $# <= 1 )) || usage
     if (( $# )); then valid_dir "$1"; store "${1:h:h}" events "$1"; else store "$(root)" events; fi ;;
   set) (( $# >= 2 )) || usage; set_state "$@" ;;

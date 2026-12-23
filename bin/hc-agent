@@ -151,6 +151,20 @@ if (( nowait )); then
   exit 0
 fi
 
+run_dir="${prompt_file:a:h}"
+if [[ "$role" == steward && "$run_dir" == */steward/round-* ]]; then
+  run_dir="${run_dir:h:h}"
+fi
+task_deadline=""
+if [[ -f "$run_dir/state.md" || -f "${run_dir:h:h}/factory.sqlite3" ]]; then
+  case "$role" in
+    reviewer*) charge=review ;;
+    worker|worker-*) charge=worker ;;
+    *) charge=check ;;
+  esac
+  task_deadline="$("${0:A:h}/agent-state" budget "$run_dir" "$charge")" || exit $?
+fi
+
 # A blocker is cheaper reported than found by the idle nudge.
 prompt="$(<"$prompt_file")
 
@@ -163,6 +177,10 @@ t="$(role_terms | awk -v r="$role" '$2 == r && !f { print $1; f=1 }')"
 
 if [[ -n "$t" ]]; then
   # Reuse: let it finish whatever it is doing, then hand it the next task.
+  if [[ -n "$task_deadline" ]] && ! grep -qxF "$t" "$run_dir/.$role.helper" 2>/dev/null; then
+    print -u2 "hc-agent: existing helper does not belong to this timed run"
+    exit 4
+  fi
   check_stuck
   reports "$t" && { hc wait "$t" --timeout "${HC_AGENT_TIMEOUT:-3600}" >/dev/null 2>&1 || true; }
   check_stuck
@@ -177,9 +195,14 @@ else
   # --name (pi and claude) sets the terminal title, which the Herdr sidebar shows. Bare codex rejects it and exits.
   typeset -a name_args=(--name "$role")
   [[ "${1:t}" == codex ]] && name_args=()
+  # Detached helpers do not share the main command's process group.
+  if [[ -n "$task_deadline" ]]; then
+    set -- python3 -B "${0:A:h}/factory_budget.py" "${run_dir:h:h}" "$run_dir" --helper "$@"
+  fi
   t="$(hc run --bg --parent "$main" --no-notify --outlive-parent --label "hc-agent.role=$role" -- \
     zsh -c 'export HC_AGENT_ROLE="$1" HC_AGENT_OUT="$2" HC_AGENT_MAIN="$3" && shift 3 && exec "$@"' _ "$role" "$out" "$main" "$@" "${name_args[@]}" -- "$prompt" \
     | python3 -c 'import sys, json; print(json.load(sys.stdin)["address"])')"
+  if [[ -n "$task_deadline" ]]; then print -r -- "$t" > "$run_dir/.$role.helper"; fi
   print -u2 "hc-agent: $role started as $t, a helper of $main"
 fi
 print -u2 "hc-agent: open it from the agents list or hc attach $t; end it with hc-agent close $role"
@@ -242,7 +265,6 @@ if [[ "$prompt" == *'fenced json block'* ]] && ! why="$("$validator" "$out" 2>&1
   fi
 fi
 # Time per role, summed over rounds, in the run's state.md (when the prompt lives in a run dir).
-run_dir="${prompt_file:A:h}"
 if [[ -f "$run_dir/state.md" ]] && command -v agent-state >/dev/null; then
   k="${role//-/_}_secs"
   prev="$(agent-state get "$run_dir" "$k" 2>/dev/null || true)"

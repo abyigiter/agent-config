@@ -28,6 +28,10 @@ case "$cmd" in
        echo "run $*" >>"$FAKE/log"
        argv=("$@"); for i in "${!argv[@]}"; do [[ "${argv[$i]}" == -- ]] && break; done
        role="${argv[$((i + 5))]}"; out="${argv[$((i + 6))]}"
+       if [[ -n "${FAKE_RECORD:-}" ]]; then
+         printf '%s\0' "${argv[@]:$((i + 1))}" > "$FAKE_RECORD.tmp"
+         mv "$FAKE_RECORD.tmp" "$FAKE_RECORD"
+       fi
        n=$(( $(ls "$FAKE/t" | wc -l) + 1 )); id="t$n"
        mode="$FAKE_MODE"; [[ -f "$FAKE/mode.$role" ]] && mode="$(<"$FAKE/mode.$role")"
        mkdir "$FAKE/t/$id"; echo live >"$FAKE/t/$id/state"; echo working >"$FAKE/t/$id/status"; echo "\"hc-agent.role\":\"$role\"" >"$FAKE/t/$id/labels"; echo "$3" >"$FAKE/t/$id/parent"
@@ -156,5 +160,72 @@ reset; rc=0
 check "term inside a role lands under the main session" '[[ $rc == 0 && $(count "^run --bg --parent t1 ") == 1 ]]'
 reset; mkdir "$F/t/app-x"; echo live >"$F/t/app-x/state"; : >"$F/t/app-x/labels"; hca term app-x -- sleep 1
 check "term reuses a live terminal with that name" '[[ $rc == 0 && $(<"$F/stdout") == app-x && $(count "^run ") == 0 ]]'
+
+reset
+unset AGENT_STATE_RUN
+export AGENT_STATE_DIR="$F/state"
+d="$(cd "$F" && "$here/bin/agent-state" run implement task)"
+python3 - "$d" <<'PY'
+from pathlib import Path
+import sqlite3, sys
+with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
+    db.execute("INSERT INTO budgets(dir,max_retries,max_reviews) VALUES(?,0,1)", (sys.argv[1],))
+PY
+"$here/bin/agent-state" budget "$d" worker
+"$here/bin/agent-state" set "$d" status=blocked
+"$here/bin/agent-state" set "$d" status=running
+"$here/bin/agent-state" budget "$d" review
+touch "$d/prompt.md"
+hca reviewer2 "$d/prompt.md" "$d/out.md" -- true
+check "second reviewer blocked before launch" '[[ $rc == 4 && $(count "^run ") == 0 ]]'
+grep -q '^budget_block: review limit reached' "$d/state.md"
+if "$here/bin/agent-state" set "$d" status=done 2>/dev/null; then exit 1; fi
+if "$here/bin/agent-state" set "$d" status=running 2>/dev/null; then exit 1; fi
+hca worker-pro "$d/prompt.md" "$d/out.md" -- true
+check "worker escalation cannot bypass an exhausted budget" '[[ $rc == 4 && $(count "^run ") == 0 ]]'
+
+reset
+d="$(cd "$F" && "$here/bin/agent-state" run implement timeout)"
+PATH="$F/bin:$PATH" FAKE="$F" FAKE_MODE=report FAKE_EVENTS='' TMPDIR="$F" HC_TERMINAL_ID=t1 \
+  python3 -B - "$d" "$here/bin/factory_budget.py" <<'PY'
+import os, sqlite3, subprocess, sys, time
+from pathlib import Path
+
+directory = Path(sys.argv[1])
+root = directory.parent.parent
+with sqlite3.connect(root / "factory.sqlite3") as db:
+    db.execute("INSERT INTO budgets(dir,max_seconds,max_retries) VALUES(?,3,0)", (str(directory),))
+cmd = [sys.executable, "-B", sys.argv[2], root, directory]
+with subprocess.Popen([*cmd, "--", "sleep", "8"]) as main:
+    for _ in range(100):
+        if db.execute("SELECT deadline FROM budgets WHERE dir=?", (str(directory),)).fetchone()[0]:
+            break
+        time.sleep(.01)
+    pid = directory/"child"
+    prompt = directory/"prompt.md"
+    prompt.write_text("worker")
+    fake = Path(os.environ["FAKE"])
+    launcher = [Path(sys.argv[2]).with_name("hc-agent"), "worker", prompt, directory/"out.md", "--",
+                "sh", "-c", 'trap "" TERM; echo $$ > "$1"; exec sleep 8', "_", pid]
+    with subprocess.Popen(launcher, cwd=fake, env=dict(os.environ, FAKE_RECORD=str(fake/"helper.argv"))) as client:
+        for _ in range(100):
+            if (fake/"helper.argv").exists():
+                break
+            time.sleep(.02)
+        argv = (fake/"helper.argv").read_text().rstrip("\0").split("\0")
+        assert "--helper" in argv
+        helper = subprocess.Popen(argv, start_new_session=True)
+        assert client.wait(timeout=6) == 0
+        assert main.wait(timeout=7) == 4
+        try:
+            os.kill(int(pid.read_text()), 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("detached helper outlived the task")
+        assert helper.wait(timeout=2) == 4
+PY
+grep -q '^budget_block: duration limit reached' "$d/state.md"
+echo "ok   timeout waits for the detached helper even when it ignores TERM"
 
 exit "$fails"

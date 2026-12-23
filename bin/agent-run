@@ -16,11 +16,12 @@ dir="$("$as" run "$wf" "$task")"
 print -r -- "$dir"
 export AGENT_STATE_RUN="$dir" AGENT_RUN=1
 line="/$wf $task${*:+ $*}"
+budget=(python3 -B "${0:A:h}/factory_budget.py" "${dir:h:h}" "$dir" --task)
 rc=0
 if (( pi )); then
-  pi -p "$line" >"$dir/main.log" 2>&1 || rc=$?
+  "${budget[@]}" pi -p "$line" >"$dir/main.log" 2>&1 || rc=$?
 else
-  claude -p "$line" --permission-mode auto >"$dir/main.log" 2>&1 || rc=$?
+  "${budget[@]}" claude -p "$line" --permission-mode auto >"$dir/main.log" 2>&1 || rc=$?
 fi
 [[ ! -f "$dir/report.md" ]] || cat "$dir/report.md"
 st="$("$as" get "$dir" status 2>/dev/null || true)"
