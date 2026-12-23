@@ -41,6 +41,8 @@ case "$cmd" in
        ( sleep 0.5
          case "$mode" in
            report) printf 'report text %s\nBlocked: none\n' "$role" >"$out"; echo done >"$FAKE/t/$id/status" ;;
+           limited) printf 'Blocked: missing input\n' >"$out"; echo done >"$FAKE/t/$id/status" ;;
+           working) printf 'Blocked: none\n' >"$out" ;;
            block) echo blocked >"$FAKE/t/$id/status" ;;
            die) echo finished >"$FAKE/t/$id/state" ;;
          esac ) </dev/null >/dev/null 2>&1 &
@@ -91,11 +93,15 @@ count() { grep -c "$1" "$F/log" || true; }
 reset; echo "fenced json block" >"$F/prompt.md"
 echo "invalid" >"$F/correction"
 run report scout
-check "invalid correction fails after one retry" '[[ $rc == 1 && $(count "^send") == 1 && $(count "^kill") == 1 && $orphans == 0 ]] && grep -q "still invalid" "$F/stderr"'
+check "invalid correction leaves the helper available" '[[ $rc == 1 && $(count "^send") == 1 && $(count "^kill") == 0 && $orphans == 0 ]] && grep -q "still invalid" "$F/stderr"'
 reset; echo "fenced json block" >"$F/prompt.md"
 printf '%s\n' '```json' '{"role":"scout","status":"ok"}' '```' >"$F/correction"
 run report scout
-check "valid correction is returned" '[[ $rc == 0 && $(count "^send") == 1 ]] && grep -q "status" "$F/stdout"'
+check "valid correction is returned and closed" '[[ $rc == 0 && $(count "^send") == 1 && $(count "^kill") == 1 ]] && grep -q "status" "$F/stdout"'
+reset; echo "fenced json block" >"$F/prompt.md"
+printf '%s\n' '```json' '{"role":"worker","status":"blocked","blocker":"input"}' '```' >"$F/correction"
+run report worker
+check "blocked result overrides a clean footer" '[[ $rc == 0 && $(count "^kill") == 0 ]]'
 rm -f "$F/correction"
 
 reset; run block worker
@@ -107,14 +113,14 @@ reset; mkdir "$F/t/t2"; echo live >"$F/t/t2/state"; echo blocked >"$F/t/t2/statu
 run report worker
 check "reuse of a blocked role: exit 4, not 9, nothing sent" '[[ $rc == 4 && $(count "^send") == 0 ]]'
 
-for role in scout planner planner-opus; do
+for role in scout planner planner-opus worker worker-glm reviewer; do
   reset; run report "$role"
   check "$role: ended after its report" '[[ $rc == 0 && $(count "^kill t2") == 1 ]] && grep -q "report text" "$F/stdout"'
 done
 check "no hc events process left after a report" '[[ -s "$F/events.pid" && $orphans == 0 ]]'
-for role in worker worker-glm reviewer; do
-  reset; run report "$role"
-  check "$role: kept running after its report" '[[ $rc == 0 && $(count "^kill") == 0 ]] && grep -q "report text" "$F/stdout"'
+for mode in limited working; do
+  reset; POLL=0.3 run "$mode" worker
+  check "$mode: kept running after writing a report" '[[ $rc == 0 && $(count "^kill") == 0 ]]'
 done
 reset; start=$SECONDS; run report worker
 check "a status event wakes it, not the 30s tick" '[[ $rc == 0 ]] && (( SECONDS - start < 10 ))'
@@ -123,14 +129,15 @@ check "report written with no events: the fallback check finds it" '[[ $rc == 0 
 reset; run die worker
 check "terminal dying mid-stream: exit 1 with its screen, no stream left" '[[ $rc == 1 && $orphans == 0 ]] && grep -q "exited before writing" "$F/stderr"'
 
-reset; HC_AGENT_CLOSE_DONE=reviewer run report reviewer
-check "HC_AGENT_CLOSE_DONE overrides the list" '[[ $rc == 0 && $(count "^kill t2") == 1 ]]'
+reset; HC_AGENT_CLOSE_DONE=reviewer run report worker
+check "HC_AGENT_CLOSE_DONE restricts auto-close" '[[ $rc == 0 && $(count "^kill") == 0 ]]'
 
 reset; start=$SECONDS
-hca --no-wait scout-a prompt.md a.md -- true; h1="$(<"$F/stdout")"
+hca --no-wait --keep scout-a prompt.md a.md -- true; h1="$(<"$F/stdout")"
 hca --no-wait scout-b prompt.md b.md -- true; h2="$(<"$F/stdout")"
 check "--no-wait returns a handle at once" '[[ -f "$h1/pid" && -f "$h2/pid" ]] && (( SECONDS - start < 3 ))'
 hca wait "$h1" "$h2"
+check "--keep applies only to its parallel role" '[[ $(count "^kill") == 1 ]]'
 check "wait on two parallel roles: both reports, exit 0" '[[ $rc == 0 ]] && grep -q "report text scout-a" "$F/stdout" && grep -q "report text scout-b" "$F/stdout"'
 reset; echo block >"$F/mode.scout-b"
 hca --no-wait scout-a prompt.md a.md -- true; h1="$(<"$F/stdout")"
@@ -144,13 +151,13 @@ reset; run report scout
 check "role is a helper of the caller: --parent, --no-notify, --outlive-parent" '[[ $(count "^run .*--parent t1 --no-notify --outlive-parent --label hc-agent.role=scout --") == 1 ]]'
 check "no pane, no window: no herdr-app command" '[[ $(count "^app") == 0 ]]'
 
-reset; run report worker; run report worker
-check "second call reuses the same helper" '[[ $rc == 0 && $(count "^run ") == 1 && $(count "^send t2") == 1 ]]'
+reset; hca --keep worker prompt.md out.md -- true; run report worker
+check "second call reuses then closes the kept helper" '[[ $rc == 0 && $(count "^run ") == 1 && $(count "^send t2") == 1 && $(count "^kill t2") == 1 ]]'
 reset; echo t9 >"$F/t/t1/parent"; mkdir "$F/t/t2"; echo live >"$F/t/t2/state"; echo idle >"$F/t/t2/status"; echo t9 >"$F/t/t2/parent"; echo '"hc-agent.role":"worker"' >"$F/t/t2/labels"
 run report worker
 check "another terminal's helper with the same role is not reused" '[[ $rc == 0 && $(count "^run ") == 1 && $(count "^send t2") == 0 ]]'
-reset; run report worker; (cd "$F" && PATH="$F/bin:$PATH" FAKE="$F" FAKE_MODE=report FAKE_EVENTS='' TMPDIR="$F" HC_TERMINAL_ID=t1 HC_AGENT_POLL=30 \
-  zsh "$here/bin/hc-agent" --fresh worker prompt.md out.md -- true) >"$F/stdout" 2>"$F/stderr" || true
+reset; hca --keep worker prompt.md out.md -- true
+hca --fresh --keep worker prompt.md out.md -- true
 check "--fresh ends the old helper and starts a new one" '[[ $(count "^kill t2") == 1 && $(count "^run ") == 2 ]]'
 hca close worker
 check "close ends the role" '[[ $rc == 0 && $(count "^kill t3") == 1 ]]'
@@ -173,7 +180,7 @@ mkdir -p "$round"
 echo 'Fix PR 101' >"$round/task.md"
 "$here/bin/agent-state" set "$steward_run" pr=101 steward_rev=7
 steward=(--expected-pr 101 7 steward "$round/task.md" "$F/out.md" -- true)
-hca "${steward[@]}"
+hca --keep "${steward[@]}"
 check "the matching watcher can start a helper" '[[ $rc == 0 && $(count "^run ") == 1 ]]'
 STATE_BIN="$here/bin/agent-state" STEWARD_RUN="$steward_run" SWITCH_AT=wait hca "${steward[@]}"
 check "reassignment during helper wait prevents sending the stale prompt" '[[ $rc != 0 && $(count "^send ") == 0 ]] && grep -q "PR changed" "$F/stderr"'

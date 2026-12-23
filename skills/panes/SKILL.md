@@ -31,4 +31,4 @@ A "pane" is a live agent started with `hc-agent`: a Herdr helper of this session
 
 `hc-agent --fresh <role> <prompt> <out> -- <cmd>` with the role the user named (worker if they did not). Same files and checks as above.
 
-Scout and planner roles end after their report; worker and reviewer roles stay alive. Never close roles yourself; the user does, or asks for `hc-agent close <role>` / `hc-agent close --all`.
+Helpers close after success. The main agent can pass `--keep` for a specific follow-up. Call that role again without `--fresh` to reuse it and omit `--keep` on the last call. If the follow-up is cancelled, close only that idle role with `hc-agent close <role>`. Leave blocked or working helpers alone.

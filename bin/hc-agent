@@ -1,9 +1,8 @@
 #!/usr/bin/env zsh
 # Run an agent role as a helper of the caller's Herdr terminal and block until it writes its report,
 # then print the report. The helper has no pane: the agents list shows it under the main session, and a
-# click there opens it in Herdr's floating window (keep / close). It stays running: the next call with
-# the same role sends the new task into it, keeping its context.
-#   hc-agent [--fresh] <role> <prompt-file> <out-file> -- <agent cmd...>
+# click there opens it in Herdr's floating window. --keep retains a finished helper for another task.
+#   hc-agent [--fresh] [--keep] <role> <prompt-file> <out-file> -- <agent cmd...>
 #   hc-agent close <role>... | --all
 #   hc-agent term <name> -- <cmd...>   a dev server or watcher as a helper of the main session (no pane), reused by name
 #   hc-agent --no-wait [flags] <role> <prompt-file> <out-file> -- <agent cmd...>   start it in the background, print a handle
@@ -18,8 +17,7 @@
 #   the helper stays running: open it from the agents list and answer it, then call again. It is never sent a task or reminder.
 # HC_AGENT_TIMEOUT: seconds to wait before handing back to the caller (default 3600; exit 124, the agent keeps
 # running). Agents are never told about it: a deadline makes them rush and cut corners.
-# HC_AGENT_CLOSE_DONE: roles that end after their report (default "scout planner", and
-#   scout-* / planner-* for councils). Workers, reviewer and the rest stay running for fix rounds and steering.
+# HC_AGENT_CLOSE_DONE: optionally restrict automatic close to listed roles and their <role>-* variants.
 # HC_AGENT_POLL: longest wait between checks of the report file (default 30). The wait itself ends on
 #   an hc status event, so a report, a blocker or an exit is seen at once; the file write emits no event.
 # The report ends with "Blocked: none|<reason>"; a real blocker is echoed to stderr.
@@ -80,11 +78,16 @@ needs_you() {
   print -u2 "hc-agent: open $t from the agents list (or hc attach $t), answer it, then call again"; exit 4
 }
 check_stuck() { local s a; read -r s a <<<"$(status)"; [[ "$a" != (blocked|error) ]] || needs_you "$a"; }
-# End a finished role (HC_AGENT_CLOSE_DONE).
+# A wait can return on a message or timeout while the agent is still working.
 close_done() {
-  local r; for r in ${=HC_AGENT_CLOSE_DONE:-scout planner}; do [[ "$role" == "$r" || "$role" == "$r"-* ]] && break; r=""; done
-  [[ -n "$r" ]] || return 0
-  hc kill "$t" >/dev/null 2>&1 || true
+  (( ! keep )) || return 0
+  if [[ -n "${HC_AGENT_CLOSE_DONE:-}" ]]; then
+    local r
+    for r in ${=HC_AGENT_CLOSE_DONE}; do [[ "$role" == "$r" || "$role" == "$r"-* ]] && break; r=""; done
+    [[ -n "$r" ]] || return 0
+  fi
+  [[ "$(status 2>/dev/null)" == "live "(idle|done|none) ]] || return 0
+  hc kill "$t" >/dev/null 2>&1 || print -u2 "hc-agent: could not close $role ($t)"
 }
 
 zmodload zsh/datetime
@@ -128,11 +131,12 @@ if [[ "${1:-}" == close ]]; then
   exit 0
 fi
 
-all=("$@") nowait=0 fresh=0
+all=("$@") nowait=0 fresh=0 keep=0
 guard=()
 while [[ "${1:-}" == --* && "$1" != "--" ]]; do
   case "$1" in
     --fresh) fresh=1; shift ;;
+    --keep) keep=1; shift ;;
     --no-wait) nowait=1; shift ;;
     --expected-pr)
       [[ $# -ge 3 && -n "$2" && "$3" == <-> ]] || exit 2
@@ -140,7 +144,7 @@ while [[ "${1:-}" == --* && "$1" != "--" ]]; do
     *) print -u2 "hc-agent: unknown flag $1"; exit 2 ;;
   esac
 done
-(( $# >= 5 )) && [[ "$4" == "--" ]] || { print -u2 "usage: hc-agent [--fresh] [--no-wait] <role> <prompt-file> <out-file> -- <cmd...>"; exit 2; }
+(( $# >= 5 )) && [[ "$4" == "--" ]] || { print -u2 "usage: hc-agent [--fresh] [--keep] [--no-wait] <role> <prompt-file> <out-file> -- <cmd...>"; exit 2; }
 role="$1" prompt_file="$2" out="${3:A}"; shift 4
 [[ "$role" =~ '^[a-z][a-z0-9_-]{0,31}$' ]] || { print -u2 "hc-agent: role is lowercase letters, digits, - and _"; exit 2; }
 [[ -f "$prompt_file" ]] || { print -u2 "hc-agent: no prompt file $prompt_file"; exit 2; }
@@ -264,19 +268,19 @@ kill "$evpid" 2>/dev/null || true; evpid=
 reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
 # A report without its result block (Role result in workflow-panes.md): ask the same helper once to add it.
 validator="${0:A:h}/role-result"
-if [[ "$prompt" == *'fenced json block'* ]] && ! why="$("$validator" "$out" 2>&1 >/dev/null)"; then
+result=""
+if [[ "$prompt" == *'fenced json block'* ]] && ! result="$("$validator" "$out" status 2>&1)"; then
+  why="$result"
   before="$(<"$out")"
   if [[ ! -x "$validator" ]] || ! "${dispatch[@]}" send "$t" "Your report $out has no valid result block (${why#role-result: }). Append the fenced json block your task asked for to the end of $out now; keep the rest of the file." >/dev/null; then
     print -u2 "hc-agent: cannot request a correction for $role: $why"
-    close_done
     exit 1
   fi
   print -u2 "hc-agent: $role report had no valid result block, asked it to add one"
   for _ in {1..100}; do [[ -s "$out" && "$(<"$out")" != "$before" ]] && break; sleep 3; done
   reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
-  if ! why="$("$validator" "$out" 2>&1 >/dev/null)"; then
-    print -u2 "hc-agent: $role result block still invalid: $why"
-    close_done
+  if ! result="$("$validator" "$out" status 2>&1)"; then
+    print -u2 "hc-agent: $role result block still invalid: $result"
     exit 1
   fi
 fi
@@ -287,6 +291,9 @@ if [[ -f "$run_dir/state.md" ]] && command -v agent-state >/dev/null; then
   "${0:A:h}/agent-state" set "$run_dir" "${guarded_set[@]}" "$k=$(( ${prev:-0} + SECONDS - started ))" 2>/dev/null || true
 fi
 blocked="$(grep -E '^[[:space:]*_`-]*Blocked:' "$out" | tail -1 | sed -E 's/^[^B]*//; s/[`*_]//g' || true)"
-[[ -n "$blocked" && ! "$blocked" =~ '^Blocked: *(none|no|n/a)\.? *$' ]] && print -u2 "hc-agent: $role $blocked"
-close_done
+if [[ -n "$blocked" && ! "$blocked" =~ '^Blocked: *(none|no|n/a)\.? *$' ]]; then
+  print -u2 "hc-agent: $role $blocked"
+elif [[ "$result" == ok || ( -z "$result" && -n "$blocked" ) ]]; then
+  close_done
+fi
 cat "$out"
