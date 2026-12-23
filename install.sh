@@ -254,6 +254,26 @@ if not proj.get("hasTrustDialogAccepted"):
     os.chmod(tmp, 0o600); os.replace(tmp, p)
 PY
 fi
+# Codex: start every session in Full Access (no approval prompts, no sandbox). cc-safety-net
+# still blocks destructive commands as a hook. Adds the keys once, above the first [table];
+# a value already set in ~/.codex/config.toml is kept.
+if [[ -f "$HOME/.codex/config.toml" ]]; then
+  python3 - "$HOME/.codex/config.toml" <<'PY' || print -u2 "install.sh: could not set Codex full access"
+import os, re, sys, tempfile
+p = sys.argv[1]; lines = open(p).read().splitlines(keepends=True)
+first = next((i for i, l in enumerate(lines) if l.lstrip().startswith("[")), len(lines))
+top = "".join(lines[:first])
+add = [f'{k} = "{v}"\n' for k, v in (("approval_policy", "never"), ("sandbox_mode", "danger-full-access"))
+       if not re.search(rf"^\s*{k}\s*=", top, re.M)]
+if add:
+    if first and not lines[first - 1].strip():
+        first -= 1
+    lines[first:first] = add
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p))
+    with os.fdopen(fd, "w") as f: f.write("".join(lines))
+    os.chmod(tmp, 0o600); os.replace(tmp, p)
+PY
+fi
 grep -qs 'agent-config/shell/agents.zsh' "$HOME/.zshrc" \
   || print "\nsource ${(q)repo_dir}/shell/agents.zsh  # agent-config/shell/agents.zsh: agent trust, agy title" >> "$HOME/.zshrc"
 
