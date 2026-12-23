@@ -19,7 +19,11 @@ case "$cmd" in
   label) echo "\"${2%%=*}\":\"${2#*=}\"" >>"$d/labels" ;;
   kill) echo finished >"$d/state"; echo "kill $1" >>"$FAKE/log" ;;
   read) echo "FAKE SCREEN $1" ;;
-  send) echo "send $1" >>"$FAKE/log"; printf "report text reused\nBlocked: none\n" >"$FAKE/out.md" ;;
+  send) echo "send $1" >>"$FAKE/log"
+        printf "report text reused\nBlocked: none\n" >"$FAKE/out.md"
+        if [[ -f "$FAKE/correction" ]]; then
+          cat "$FAKE/correction" >>"$FAKE/out.md"
+        fi ;;
   run) # hc run --bg --parent P --no-notify --outlive-parent --label K=V -- zsh -c SCRIPT _ ROLE OUT ...: a helper with no pane
        echo "run $*" >>"$FAKE/log"
        argv=("$@"); for i in "${!argv[@]}"; do [[ "${argv[$i]}" == -- ]] && break; done
@@ -76,6 +80,16 @@ hca() {
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=1; fi; }
 count() { grep -c "$1" "$F/log" || true; }
+
+reset; echo "fenced json block" >"$F/prompt.md"
+echo "invalid" >"$F/correction"
+run report scout
+check "invalid correction fails after one retry" '[[ $rc == 1 && $(count "^send") == 1 && $(count "^kill") == 1 && $orphans == 0 ]] && grep -q "still invalid" "$F/stderr"'
+reset; echo "fenced json block" >"$F/prompt.md"
+printf '%s\n' '```json' '{"role":"scout","status":"ok"}' '```' >"$F/correction"
+run report scout
+check "valid correction is returned" '[[ $rc == 0 && $(count "^send") == 1 ]] && grep -q "status" "$F/stdout"'
+rm -f "$F/correction"
 
 reset; run block worker
 check "blocked during wait: exit 4 with the screen" '[[ $rc == 4 ]] && grep -q "FAKE SCREEN t2" "$F/stderr"'

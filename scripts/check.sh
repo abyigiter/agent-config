@@ -32,6 +32,12 @@ echo "== agent-state"
 echo "== agent-run"
 ./scripts/test-agent-run.sh || fail=1
 
+echo "== agent-queue"
+./scripts/test-agent-queue.sh || fail=1
+
+echo "== pr-steward"
+./scripts/test-pr-steward.sh || fail=1
+
 echo "== role-result"
 ./scripts/test-role-result.sh || fail=1
 

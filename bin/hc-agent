@@ -224,13 +224,22 @@ kill "$evpid" 2>/dev/null || true; evpid=
 # Let it finish the turn that wrote the file so the next send lands on an idle prompt.
 reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
 # A report without its result block (Role result in workflow-panes.md): ask the same helper once to add it.
-if [[ "$prompt" == *'fenced json block'* ]] && command -v role-result >/dev/null && ! why="$(role-result "$out" 2>&1 >/dev/null)"; then
-  m="$(stat -f %m "$out")"
-  hc send "$t" "Your report $out has no valid result block (${why#role-result: }). Append the fenced json block your task asked for to the end of $out now; keep the rest of the file." >/dev/null \
-    && print -u2 "hc-agent: $role report had no valid result block, asked it to add one"
-  for _ in {1..100}; do [[ "$(stat -f %m "$out")" != "$m" ]] && break; sleep 3; done
+validator="${0:A:h}/role-result"
+if [[ "$prompt" == *'fenced json block'* ]] && ! why="$("$validator" "$out" 2>&1 >/dev/null)"; then
+  before="$(<"$out")"
+  if [[ ! -x "$validator" ]] || ! hc send "$t" "Your report $out has no valid result block (${why#role-result: }). Append the fenced json block your task asked for to the end of $out now; keep the rest of the file." >/dev/null; then
+    print -u2 "hc-agent: cannot request a correction for $role: $why"
+    close_done
+    exit 1
+  fi
+  print -u2 "hc-agent: $role report had no valid result block, asked it to add one"
+  for _ in {1..100}; do [[ -s "$out" && "$(<"$out")" != "$before" ]] && break; sleep 3; done
   reports "$t" && { hc wait "$t" --timeout 60 >/dev/null 2>&1 || true; }
-  role-result "$out" >/dev/null 2>&1 || print -u2 "hc-agent: $role result block still invalid"
+  if ! why="$("$validator" "$out" 2>&1 >/dev/null)"; then
+    print -u2 "hc-agent: $role result block still invalid: $why"
+    close_done
+    exit 1
+  fi
 fi
 # Time per role, summed over rounds, in the run's state.md (when the prompt lives in a run dir).
 run_dir="${prompt_file:A:h}"

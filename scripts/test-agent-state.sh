@@ -54,6 +54,51 @@ rc=0; as set "$T" step=1 >/dev/null 2>&1 || rc=$?
 check "set refuses a dir that is not a run dir" '[[ $rc == 2 ]]'
 check "run reuses AGENT_STATE_RUN instead of creating a dir" '[[ "$(AGENT_STATE_RUN="$d" as run implement other)" == "$d" ]]'
 
+d2="$(as run implement "concurrent setters")"
+pids=()
+for i in {1..24}; do
+  ( as set "$d2" "key$i=value$i" >/dev/null 2>"$T/err.$i" ) &
+  pids+=("$!")
+done
+rc=0
+for p in "${pids[@]}"; do wait "$p" || rc=1; done
+check "24 concurrent setters all succeed" '[[ $rc == 0 ]]'
+missing=0
+for i in {1..24}; do
+  [[ "$(as get "$d2" "key$i")" == "value$i" ]] || missing=1
+done
+check "every concurrent setter's key survives" '[[ $missing == 0 ]]'
+
+d3="$(as run implement "atomic pair")"
+as set "$d3" a=0 b=0 >/dev/null
+( for i in {1..20}; do as set "$d3" "a=$i" "b=$i" >/dev/null; done ) &
+writer=$!
+mixed=0
+for i in {1..60}; do
+  read -r a b <<<"$(awk '$1=="a:"{a=$2} $1=="b:"{b=$2} END{print a" "b}' "$d3/state.md")"
+  [[ "$a" == "$b" ]] || { mixed=1; break; }
+done
+wait "$writer"
+check "paired update is atomic: a single read never sees a mix" '[[ $mixed == 0 ]]'
+
+d4="$(as run implement "invalid arg")"
+as set "$d4" step=5 >/dev/null
+rc=0; as set "$d4" step=6 BADKEY=1 >/dev/null 2>&1 || rc=$?
+check "invalid second argument: exit 2, state unchanged" '[[ $rc == 2 && "$(as get "$d4" step)" == 5 ]]'
+
+# Race for an existing checkout, where git worktree add provides no exclusion.
+wt="$(as worktree "$d2" fix/shared)"
+check "same run resumes its worktree" '[[ "$(as worktree "$d2" fix/shared)" == "$wt" ]]'
+as set "$d2" status=done
+as worktree "$d3" fix/shared >"$T/first" 2>"$T/first.err" & first=$!
+as worktree "$d4" fix/shared >"$T/second" 2>"$T/second.err" & second=$!
+a=0; b=0
+wait "$first" || a=$?
+wait "$second" || b=$?
+check "released worktree has exactly one new owner" '[[ ( $a == 0 && $b == 2 ) || ( $a == 2 && $b == 0 ) ]] && [[ "$(cat "$T/first" "$T/second")" == "$wt" ]]'
+rc=0; as worktree "$d3" "$(git -C "$REPO" branch --show-current)" >/dev/null 2>&1 || rc=$?
+check "cannot claim the main checkout" '[[ $rc == 2 ]]'
+
 mkrepo "$T/inrepo"
 rc=0; (cd "$REPO" && AGENT_STATE_DIR="$T/inrepo/state" "$AS" root >/dev/null 2>&1) || rc=$?
 check "refuses to keep state inside a git work tree" '[[ $rc == 2 && ! -e "$T/inrepo/state" ]]'

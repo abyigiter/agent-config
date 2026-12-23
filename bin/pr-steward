@@ -77,6 +77,36 @@ worker() {  # worker <prompt> <out>
   fi
 }
 
+# Freeze the exact batch we validate before push or any GitHub mutation.
+validate_replies() {
+  python3 - "$r/replies.json" "$r/threads.json" > "$r/validated.json" <<'EOF'
+import json, sys
+
+try:
+    replies, threads = (json.load(open(path)) for path in sys.argv[1:])
+except (OSError, ValueError) as err:
+    sys.exit(str(err))
+if not isinstance(replies, list):
+    sys.exit("expected a list of replies")
+pending = {t["thread"]: t for t in threads}
+for reply in replies:
+    if not isinstance(reply, dict) or not isinstance(reply.get("thread"), str):
+        sys.exit("missing thread id")
+    tid = reply["thread"]
+    thread = pending.pop(tid, None)
+    if not thread:
+        sys.exit(f"unknown or duplicate thread {tid}")
+    if type(reply.get("comment")) is not int or reply["comment"] != thread["comments"][-1]["databaseId"]:
+        sys.exit(f"wrong comment for {tid}")
+    if not isinstance(reply.get("body"), str) or not reply["body"].strip() or type(reply.get("resolve")) is not bool:
+        sys.exit(f"invalid body or resolve flag for {tid}")
+    reply["key"] = thread["key"]
+if pending:
+    sys.exit("missing replies for threads: " + ", ".join(pending))
+json.dump(replies, sys.stdout)
+EOF
+}
+
 while :; do
   [[ -f "$sd/stop" ]] && finish stopped "stopped by pr-steward stop"
   (( EPOCHSECONDS < until )) || finish stopped "watched ${PR_STEWARD_DAYS:-7} days, stopped"
@@ -106,7 +136,7 @@ for t in json.loads(out)["data"]["repository"]["pullRequest"]["reviewThreads"]["
     if t["isResolved"] or not cs or (cs[-1]["author"] or {}).get("login") == os.environ["ME"]: continue
     key = "%s:%s" % (t["id"], cs[-1]["databaseId"])
     if key not in seen: threads.append({"key": key, "thread": t["id"], "comments": cs})
-print(json.dumps({"state": p["state"], "branch": p["headRefName"], "sha": p["headRefOid"], "owner": owner, "repo": repo,
+print(json.dumps({"state": p["state"], "branch": p["headRefName"], "sha": p["headRefOid"], "owner": owner, "repo": repo, "number": p["number"],
                   "bad": bad, "pending": pending, "threads": threads}))
 ')" || { log "gh failed, retrying next poll"; sleep "$poll"; continue; }
   j() { print -r -- "$snap" | python3 -c "import json,sys; v=json.load(sys.stdin)$1; print(v if isinstance(v,(str,int)) else json.dumps(v))"; }
@@ -201,6 +231,10 @@ EOF
       commits="$(git rev-list --count "origin/$branch..HEAD")"
     done
   fi
+  # Reject an incomplete or malformed reply batch before any push, rerun or post.
+  if ! why="$(validate_replies 2>&1)"; then
+    finish blocked "round $round: invalid replies.json ($r/replies.json): $why"
+  fi
   if (( commits > 0 )); then
     git push -q origin "HEAD:$branch" || finish blocked "push failed (round $round); the commit is local"
   elif (( ci )); then
@@ -209,21 +243,30 @@ EOF
     log "round $round: no code cause, failed jobs rerun once"
   fi
   (( ci )) && print -r -- "ci:$sha" >> "$sd/seen"
-  # Replies and resolves, then mark every thread of this round seen.
-  OWNER="$(j '["owner"]')" REPO="$(j '["repo"]')" N="${pr##*/}" python3 - "$r/replies.json" "$r/threads.json" "$sd/seen" <<'EOF' || log "posting replies failed: $r/replies.json"
+  if ! OWNER="$(j '["owner"]')" REPO="$(j '["repo"]')" N="$(j '["number"]')" python3 - "$r/validated.json" "$sd/seen" 2>"$r/post.err" <<'EOF'
 import json, os, subprocess, sys
-try: replies = json.load(open(sys.argv[1]))
-except (OSError, ValueError): replies = []
-for x in replies:
-    if x.get("body"):
-        subprocess.run(["gh", "api", "-X", "POST", "repos/%s/%s/pulls/%s/comments/%s/replies" % (os.environ["OWNER"], os.environ["REPO"], os.environ["N"], x["comment"]),
-                        "-f", "body=" + x["body"]], check=True, capture_output=True)
-    if x.get("resolve"):
-        subprocess.run(["gh", "api", "graphql", "-f", "query=mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{id}}}",
-                        "-f", "t=" + x["thread"]], check=True, capture_output=True)
-with open(sys.argv[3], "a") as f:
-    for t in json.load(open(sys.argv[2])): f.write(t["key"] + "\n")
+
+base = "repos/{OWNER}/{REPO}/pulls/{N}/comments".format(**os.environ)
+mutation = "mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{id}}}"
+for reply in json.load(open(sys.argv[1])):
+    tid = reply["thread"]
+    action = "posting the reply failed"
+    try:
+        subprocess.run(["gh", "api", "-X", "POST", f"{base}/{reply['comment']}/replies",
+                        "-f", "body=" + reply["body"]], check=True, stdout=subprocess.DEVNULL)
+        if reply["resolve"]:
+            action = "reply posted but resolving failed"
+            result = json.loads(subprocess.check_output(["gh", "api", "graphql", "-f", "query=" + mutation, "-f", "t=" + tid]))
+            if result.get("errors") or result["data"]["resolveReviewThread"]["thread"]["id"] != tid:
+                sys.exit(f"{tid}: {action}")
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        sys.exit(f"{tid}: {action}")
+    with open(sys.argv[2], "a") as seen:
+        print(reply["key"], file=seen)
 EOF
+  then
+    finish blocked "round $round: $(<"$r/post.err")"
+  fi
   st steward=watching
   log "round $round done: $commits commit(s) pushed"
   sleep "$poll"
