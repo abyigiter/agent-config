@@ -33,7 +33,7 @@ done
 # Admit with the real provider; a queued supervisor reuses the run without a fresh admission.
 dir="$(AGENT_RUN_PROVIDER="$provider" "$as" run "$wf" "$task" "${decls[@]}")"
 print -r -- "$dir"
-line="/$wf $task${wargs:+ ${(j: :)wargs}}"
+line="/$wf $task${wargs:+ ${wargs[*]}}"
 # Nonblocking per-run launch lock: a second standalone main must not run the same active run.
 if ! zmodload zsh/system || ! : >> "$dir/.main.lock" || ! zsystem flock -t 0 -f main_lockfd "$dir/.main.lock" 2>/dev/null; then
   if (( ! reentry )); then "$as" set "$dir" status=failed; fi
