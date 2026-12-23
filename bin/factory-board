@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """JSON for the Factory board mod: recent workflow runs and every repo's agent-queue, from ~/.agents/repos.
   factory-board [hours]    runs created or touched in the last <hours> (default 48), newest first"""
-import os, sys, glob, json, time, subprocess
+import os, sys, json, time, subprocess, sqlite3
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from factory_state import snapshot
 
 hours = float(sys.argv[1]) if len(sys.argv) > 1 else 48
 base = os.environ.get("AGENT_STATE_DIR", os.path.expanduser("~/.agents/repos"))
 since = time.time() - hours * 3600
-
-def state(d):
-    out = {}
-    for line in open(os.path.join(d, "state.md"), errors="replace"):
-        k, sep, v = line.partition(": ")
-        if sep: out[k.strip()] = v.strip()
-    return out
 
 def head(path, n=8):
     try:
@@ -20,19 +17,6 @@ def head(path, n=8):
             return "".join(f.readline() for _ in range(n)).strip()
     except OSError:
         return ""
-
-# Queue items that point at a run, so a blocked run can be answered from the board.
-items = {}
-queues = []
-for q in glob.glob(os.path.join(base, "*", "queue")):
-    counts = {s: len(glob.glob(os.path.join(q, s, "*"))) for s in ("pending", "running", "blocked", "failed")}
-    repo_dir = head(os.path.join(q, "repo"), 1)
-    if any(counts.values()):
-        queues.append({"repo": os.path.basename(os.path.dirname(q)), "dir": repo_dir, **counts})
-    for f in glob.glob(os.path.join(q, "*", "*")):
-        for line in open(f, errors="replace"):
-            if line.startswith("run="):
-                items[line[4:].strip()] = {"id": os.path.basename(f), "dir": repo_dir}
 
 # Herdr terminal -> its tab and whether that tab still exists, so the board can jump to a run's panes.
 tabs = {}
@@ -45,25 +29,44 @@ try:
 except (OSError, ValueError, subprocess.SubprocessError):
     pass
 
+# Queue items that point at a run, so a blocked run can be answered from the board.
+queues = []
 runs = []
-for sm in glob.glob(os.path.join(base, "*", "runs", "*", "state.md")):
-    mtime = os.path.getmtime(sm)
-    if mtime < since:
+for root in Path(base).glob("*"):
+    if not root.is_dir():
         continue
-    d = os.path.dirname(sm)
-    s = state(d)
-    st = s.get("status", "?")
-    runs.append({
-        "dir": d, "repo": os.path.basename(os.path.dirname(os.path.dirname(d))),
-        "workflow": s.get("workflow", "?"), "task": s.get("task", ""), "status": st,
-        "step": s.get("step", ""), "tier": s.get("tier", ""), "round": s.get("round", ""),
-        "replan": s.get("replan", ""), "pr": s.get("pr", ""), "worktree": s.get("worktree", ""),
-        "steward": s.get("steward", ""),
-        "touched": int(mtime * 1000),
-        "question": head(os.path.join(d, "report.md")) if st == "blocked"
-        else head(os.path.join(d, "steward", "report.md")) if s.get("steward") == "blocked" else "",
-        "queue": items.get(d),
-        "panes": tabs.get(s.get("terminal")),
-    })
+    try:
+        repo_runs, jobs, repo_dir = snapshot(root)
+    except (OSError, sqlite3.Error, ValueError) as err:
+        print(f"factory-board: {root}: {err}", file=sys.stderr)
+        continue
+    repo = root.name
+    items = {}
+    counts = {s: 0 for s in ("pending", "running", "blocked", "failed")}
+    for jid, job in jobs.items():
+        st = job.get("state", "")
+        if st in counts:
+            counts[st] += 1
+        run = job.get("run") or ""
+        if run:
+            items[run] = {"id": jid, "dir": repo_dir}
+    if any(counts.values()):
+        queues.append({"repo": repo, "dir": repo_dir, **counts})
+    for d, (s, mtime) in repo_runs.items():
+        if mtime < since:
+            continue
+        st = s.get("status", "?")
+        runs.append({
+            "dir": d, "repo": repo,
+            "workflow": s.get("workflow", "?"), "task": s.get("task", ""), "status": st,
+            "step": s.get("step", ""), "tier": s.get("tier", ""), "round": s.get("round", ""),
+            "replan": s.get("replan", ""), "pr": s.get("pr", ""), "worktree": s.get("worktree", ""),
+            "steward": s.get("steward", ""),
+            "touched": int(mtime * 1000),
+            "question": head(os.path.join(d, "report.md")) if st == "blocked"
+            else head(os.path.join(d, "steward", "report.md")) if s.get("steward") == "blocked" else "",
+            "queue": items.get(d),
+            "panes": tabs.get(s.get("terminal")),
+        })
 runs.sort(key=lambda r: -r["touched"])
 json.dump({"runs": runs, "queues": queues}, sys.stdout)

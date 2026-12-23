@@ -1,7 +1,6 @@
 #!/usr/bin/env zsh
-# Task queue for this repo. In Herdr each item runs in its own tab (main session plus role panes); elsewhere headless by agent-run. Items live in <agent-state root>/queue/<state>/<id>,
-# state one of pending running done blocked failed; a move between those dirs is the claim, so runners never clash.
-# Each item file: line 1 the task, then key=value lines (args=, src=, run=, rc=).
+# Per-repo SQLite queue. Each task runs in a Herdr tab or headless via agent-run.
+#   agent-queue recover                    repair run snapshots and reconcile expired leases
 #   agent-queue add "<task>" [args...]     queue a task; args go to the workflow (runs ship by default: an open PR plus pr-steward)
 #   agent-queue issues [label]             queue open GitHub issues with that label (default agent), once each
 #   agent-queue list                       every item: id, state, task; blocked items show their question
@@ -12,23 +11,17 @@ set -euo pipefail
 usage() { sed -n '/^#   agent-queue/s/^#   //p' "$0" >&2; exit 2; }
 die() { print -u2 "agent-queue: $*"; exit 1; }
 here="${0:A:h}"
-q="$("$here/agent-state" root)/queue"
-mkdir -p "$q"/{pending,running,done,blocked,failed,logs,leases}
-zmodload zsh/parameter zsh/datetime zsh/system zsh/stat
-# The board (bin/factory-board) starts runs from here.
-git rev-parse --show-toplevel > "$q/repo" 2>/dev/null || true
-
-# Path of item <id> in any state, or nothing.
-item() { local f; for f in "$q"/*/"$1"(N.); do print -r -- "$f"; return; done }
-val() { awk -v k="$2=" 'NR>1 && index($0,k)==1{print substr($0,length(k)+1); exit}' "$1"; }
+root="$("$here/agent-state" root)"
+q="$root/queue"
+zmodload zsh/parameter zsh/datetime zsh/system
+queue() { python3 -B "$here/factory_queue.py" "$root" "$@"; }
 
 add() {
   (( $# )) || usage
   local task="${1//$'\n'/ }" id; shift
   [[ -n "${task// }" ]] || die "empty task"
   id="$(strftime %Y%m%d-%H%M%S $EPOCHSECONDS)-${${EPOCHREALTIME#*.}[1,6]}"
-  { print -r -- "$task"; print -r -- "args=$*"; [[ -z "${SRC:-}" ]] || print -r -- "src=$SRC"; } > "$q/pending/$id"
-  print -r -- "$id"
+  queue add "$id" "$task" "$*" "${SRC:-}" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 }
 
 issues() {
@@ -36,77 +29,23 @@ issues() {
   command -v gh >/dev/null || die "gh is not installed"
   gh issue list --state open --label "$label" --limit 50 --json number,title,url \
     --jq '.[] | [.number, .title, .url] | @tsv' | while IFS=$'\t' read -r n t u; do
-    if grep -rqxF "src=$u" "$q"; then continue; fi
     SRC="$u" add "Issue #$n: $t. Read it first: gh issue view $n. The PR body says Closes #$n."
   done
 }
 
-list() {
-  local s f r
-  for s in running blocked pending failed done; do
-    for f in "$q/$s"/*(N.On); do
-      print -r -- "${f:t}  $s  $(head -1 "$f" | cut -c1-90)"
-      r="$(val "$f" run)"
-      [[ "$s" == blocked && -f "$r/report.md" ]] && sed -n '1,6s/^/    /p' "$r/report.md"
-    done
-  done
-  return 0
-}
-
-# A per-item lock lasts for the supervisor process. The lease survives its death.
-lock_item() {
-  : >> "$q/leases/$1.lock"
-  zsystem flock -t 0 -f lockfd "$q/leases/$1.lock" 2>/dev/null
-}
-
-recover() (
-  local f="$1" lease="$q/leases/${1:t}.info" lockfd phase="" child="" dir s rc
-  lock_item "${f:t}" || return 0
-  [[ -f "$f" ]] || return 0
-  if [[ -f "$lease" ]]; then
-    (( EPOCHSECONDS - $(zstat +mtime "$lease") >= 60 )) || return 0
-    read -r phase child < "$lease" || phase=""
-  fi
-  dir="$(val "$f" run)"
-  s="$("$here/agent-state" get "$dir" status 2>/dev/null || true)"
-  case "$s" in
-    done) rc=0 ;;
-    blocked) rc=4 ;;
-    failed) rc=1 ;;
-    *)
-      # Only a pre-launch claim is safe to replay. A detached worker can outlive us.
-      if [[ "$phase" == claimed ]]; then
-        mv "$f" "$q/pending/${f:t}"
-        return 0
-      fi
-      if [[ "$phase" == pid && "$child" == <1-> ]] && kill -0 "$child" 2>/dev/null; then return 0; fi
-      if [[ "$phase" == terminal && -n "$child" && ! -f "$dir/.exited" ]] &&
-        hc get "$child" 2>/dev/null | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("state") != "live")'; then return 0; fi
-      print -u2 "${f:t} orphaned, inspect before retrying: ${dir:-no recorded run}"
-      print -r -- "reason=orphaned, execution uncertain" >> "$f"
-      s=failed; rc=1 ;;
-  esac
-  print -r -- "rc=$rc" >> "$f"
-  mv "$f" "$q/$s/${f:t}"
-)
-
-# Run one item to the end and file it by the run's status.
-# In Herdr each item gets its own tab, left unnamed so Auto Title names it from its branch and work: the main session runs there interactively (you can watch it and type into
-# it) and its role panes split into that tab. The tab stays open when the run ends. Outside Herdr it runs headless
-# through agent-run.
+# The OS lock protects a live supervisor, the token fences out stale updates after a restart.
 one() {
-  local f="$q/running/${1:t}" lease="$q/leases/${1:t}.info" lockfd task args dir rc=0 log s line t pid
-  lock_item "${1:t}" || return 0
-  [[ -f "$1" ]] || return 0
-  print claimed > "$lease"
-  mv "$1" "$f"
-  task="$(head -1 "$f")"; args="$(val "$f" args)"; dir="$(val "$f" run)"
-  log="$q/logs/${f:t}.log"
-  if [[ -z "$dir" ]]; then
-    dir="$(env -u AGENT_STATE_RUN "$here/agent-state" run do "$task")"
-    print -r -- "run=$dir" >> "$f"
-  fi
-  print launching > "$lease"
+  local id="$1" lockfd token task args dir rc=0 log s line t pid
+  local -a claim
+  : >> "$q/leases/$id.lock"
+  zsystem flock -t 0 -f lockfd "$q/leases/$id.lock" 2>/dev/null || return 0
+  claim=("${(@f)$(queue claim "$id")}")
+  token="${claim[1]:-}"
+  [[ -n "$token" ]] || return 0
+  task="$claim[2]"; args="${claim[3]:-}"; dir="${claim[4]:-}"
+  log="$q/logs/$id.log"
+  [[ -n "$dir" ]] || dir="$(env -u AGENT_STATE_RUN FACTORY_CLAIM="$id:$token" "$here/agent-state" run do "$task")"
+  queue launching "$id" "$token" "$dir"
   if [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v herdr-app >/dev/null; then
     line="/do $task${args:+ $args}"
     rm -f "$dir/.exited"
@@ -114,67 +53,51 @@ one() {
       zsh -lc 'export AGENT_STATE_RUN="$1" AGENT_RUN=1; claude "$2" --permission-mode auto; touch "$1/.exited"; exec zsh' _ "$dir" "$line")" \
       | python3 -c 'import json,sys; print(json.load(sys.stdin).get("terminal",""))')"
     # The board's pane jump follows this run's own tab, not the terminal that ran agent-queue.
-    [[ -n "$t" ]] || die "no terminal returned for ${f:t}"
-    print -r -- "terminal $t" > "$lease"
+    [[ -n "$t" ]] || die "no terminal returned for $id"
+    queue terminal "$id" "$token" "$t"
     "$here/agent-state" set "$dir" terminal="$t" >/dev/null
-    print -r -- "${f:t}  started  $task  (own tab; Auto Title names it)"
+    print -r -- "$id  started  $task  (own tab; Auto Title names it)"
     while :; do
       s="$("$here/agent-state" get "$dir" status 2>/dev/null || true)"
       [[ "$s" == (done|blocked|failed) ]] && break
       [[ -f "$dir/.exited" ]] && { s=failed; break; }
-      touch "$lease"
+      queue heartbeat "$id" "$token"
       sleep 10
     done
     case $s in done) rc=0 ;; blocked) rc=4 ;; *) rc=1 ;; esac
   else
-    print -r -- "${f:t}  started  $task  (log: $log)"
+    print -r -- "$id  started  $task  (log: $log)"
     AGENT_STATE_RUN="$dir" "$here/agent-run" do "$task" ${=args} >"$log" 2>&1 &
     pid=$!
-    print -r -- "pid $pid" > "$lease"
+    queue pid "$id" "$token" "$pid"
     while kill -0 "$pid" 2>/dev/null; do
-      (( SECONDS % 10 )) || touch "$lease"
+      (( SECONDS % 10 )) || queue heartbeat "$id" "$token"
       sleep 1
     done
     wait "$pid" || rc=$?
     mv "$log" "$dir/queue.log" 2>/dev/null || true
   fi
-  print -r -- "rc=$rc" >> "$f"
+  queue finish "$id" "$token" "$rc"
   case $rc in 0) s=done ;; 4) s=blocked ;; *) s=failed ;; esac
-  mv "$f" "$q/$s/${f:t}"
-  print -r -- "${f:t}  $s  $task  (report: $dir/report.md)"
+  print -r -- "$id  $s  $task  (report: $dir/report.md)"
+}
+
+recover() {
+  mkdir -p "$q"/{leases,logs}
+  queue recover "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 }
 
 run() {
-  local j=2 f
+  local j=2 id pending
   [[ "${1:-}" == -j ]] && { j="${2:-}"; shift 2 || usage; }
   [[ "$j" == <1-> ]] || usage
-  for f in "$q/running"/*(N.); do recover "$f"; done
-  for f in "$q/pending"/*(N.on); do
-    one "$f" &
-    while (( ${#jobstates} >= j )); do sleep 5; done
+  recover
+  pending="$(queue pending)"
+  for id in ${(f)pending}; do
+    one "$id" &
+    while (( ${#jobstates} >= j )); do sleep 1; done
   done
   wait
-}
-
-answer() {
-  (( $# == 2 )) || usage
-  local f dir
-  f="$q/blocked/$1"; [[ -f "$f" ]] || die "no blocked item $1"
-  dir="$(val "$f" run)"; [[ -f "$dir/state.md" ]] || die "item $1 has no run dir"
-  print -r -- "$2" > "$dir/answer.md"
-  "$here/agent-state" set "$dir" status=running
-  grep -q '^args=.*\bresume\b' "$f" || sed -i '' 's/^args=\(.*\)$/args=\1 resume/' "$f"
-  sed -i '' '/^rc=/d' "$f"
-  mv "$f" "$q/pending/$1"
-  print -r -- "$1 queued again; run: agent-queue run"
-}
-
-drop() {
-  (( $# == 1 )) || usage
-  local f; f="$(item "$1")"
-  [[ -n "$f" ]] || die "no item $1"
-  [[ "${f:h:t}" == (pending|blocked|failed) ]] || die "item $1 is ${f:h:t}"
-  rm -- "$f"
 }
 
 (( $# )) || usage
@@ -182,9 +105,10 @@ cmd="$1"; shift
 case "$cmd" in
   add) add "$@" ;;
   issues) issues "$@" ;;
-  list) list ;;
+  list) queue list ;;
+  recover) recover ;;
   run) run "$@" ;;
-  answer) answer "$@" ;;
-  drop) drop "$@" ;;
+  answer) (( $# == 2 )) || usage; queue answer "$@" ;;
+  drop) (( $# == 1 )) || usage; queue drop "$@" ;;
   *) usage ;;
 esac
