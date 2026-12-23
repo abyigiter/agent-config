@@ -29,6 +29,8 @@ Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, th
 
 ## Running a role
 
+`hc-agent` charges a review before each reviewer launch and a retry before each worker launch after the first. If a task budget blocks a launch, stop the workflow as blocked. Do not escalate or start another backend. Waiting for the same helper is free.
+
 1. Write the role's full task (the same content a subagent would get) to `<dir>/<role>-prompt.md`. When the input is another role's report, put the path of its out file in the prompt ("read `<dir>/<role>-out.md`") instead of copying the text, and never retype a report: the main session would pay output tokens for it. Without panes there is no out file; write the report to one file once and pass the path.
 2. Run `hc-agent [--fresh] <role> <dir>/<role>-prompt.md <dir>/<role>-out.md -- <command>` from the repo root. Its stdout is the role's report.
 3. `hc-agent` waits up to `HC_AGENT_TIMEOUT` (60 minutes), so every role can outlast a 10 minute tool timeout, and a caller that times out first leaves the role running with nobody waiting. Never give a role a deadline or time budget in its prompt: it makes agents rush and cut corners. Exit 124 means the role is still working: read its screen (`hc read <t>`); if it is making progress, wait again (`hc-agent wait`); if it is looping or stuck, steer it (`hc send <t>`, or I open it from the agents list). Never kill or hurry a role for time alone. Claude Code: `run_in_background` for every role, then wait for the notification. Pi: set the bash call's timeout to at least `HC_AGENT_TIMEOUT`.
@@ -156,8 +158,8 @@ Every `/implement`, `/debug` and `/test-gap` run ships at the end unless the arg
 1. Branch: on the default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`), create `<type>/<slug>` first. Never commit to the default branch.
 2. Stage only the paths this run changed (`git diff --name-only` plus new files), leaving out paths already dirty in `<dir>/start-status.txt`. Never `.env`, secrets or credentials.
 3. One conventional commit, in English.
-4. `git push -u origin <branch>`. Never the default branch, never force.
-5. `gh pr create` (ready for review, never `--draft`): conventional title under 70 chars, body headed Summary / Why / Test plan / Risks, filled from the Closing report. Record `pr=<url>` in `state.md` and put the URL in the report.
+4. Run `agent-state ship <dir> push <branch> "$(git rev-parse HEAD)"` from the feature checkout. Never push the default branch or force a push.
+5. Write `<dir>/pr-body.md` with Summary / Why / Test plan / Risks from the Closing report. Run `agent-state ship <dir> pr <branch> <base> "<title>" <dir>/pr-body.md` with a conventional title under 70 chars. This opens a ready PR, records `pr=` and returns JSON with `url`. Put the URL in the report. On resume use the same commands and run directory. On exit 4 stop as blocked and report the error. Never bypass the receipt with a direct push or PR creation.
 6. Never merge or approve the PR, and never comment on it from the main session.
 7. Unless the arguments include `nosteward`, start the PR steward from the run's checkout: `pr-steward start <dir>` (it reads `pr=` from `state.md`). In Herdr it is a `pr-steward` helper of the run's main session, like every role (no pane); elsewhere it runs in the background. Every 5 minutes it asks `gh` for the PR's checks and unresolved review threads and spends no tokens until a finished head commit has failed checks or a thread has a new comment that is not mine. Then it hands the failed logs and threads to the steward worker (DeepSeek V4.1 Flash via Pi, a `steward` helper of the same session), which fixes, runs narrow checks and commits; a round that fixed review threads gets a GPT-6.3 Astra review (`--level medium`) before the script pushes, replies and resolves. At most 3 rounds; a thread that needs a design change or my decision stops it with `steward=blocked` (the board lists it under Needs you): run `/fix-pr-reviews`. It stops by itself when the PR is merged or closed, never merges, approves or force-pushes, and waits while the checkout is dirty or on another branch. `pr-steward stop <dir>` ends it. Report `Steward: watching <pr>` in the Closing report.
 
@@ -180,6 +182,8 @@ Run all 3 from ONE bash call, `--fresh` each, so they work at the same time: `hc
 Merge (you, the main session): dedupe, mark each point with how many members raised it (`3/3`, `2/3`, `1/3`), keep 1/3 points only when you can confirm them in the code, and say which member caught what. Without panes: run the 3 member commands with `-p "<task>"` appended, in parallel from one bash call (`&` and `wait`, stdout to the out files); in Claude Code the opus member runs through the Agent tool instead.
 
 ## Fallback (no panes)
+
+In a workflow run, guard every launch with `agent-state budget <dir> <kind> && <command>`. Use `review` for reviewers, `worker` for workers including fix and escalation rounds, and `check` otherwise. A budget refusal (exit 4) stops the workflow as blocked.
 
 Roles run one at a time in the foreground, each a fresh process with a fresh context:
 

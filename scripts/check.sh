@@ -35,6 +35,10 @@ echo "== agent-run"
 echo "== agent-queue"
 ./scripts/test-agent-queue.sh || fail=1
 
+echo "== factory scheduler and shipping"
+./scripts/test-factory-scheduler.sh || fail=1
+./scripts/test-factory-ship.sh || fail=1
+
 echo "== pr-steward"
 ./scripts/test-pr-steward.sh || fail=1
 

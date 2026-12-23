@@ -3,7 +3,11 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-export AGENT_STATE_DIR="$T/state"
+export AGENT_STATE_DIR="$T/state" HOME="$T"
+mkdir -p "$AGENT_STATE_DIR"
+# This fixture retains two running jobs on purpose; raise the shared limits so recovery still launches
+# the pending work. The actual 4/2 defaults are tested in scripts/test-factory-scheduler.sh.
+printf '{"global": 64, "per_repo": 64}\n' > "$AGENT_STATE_DIR/factory.json"
 unset HC_TERMINAL_ID AGENT_STATE_RUN
 git init -q "$T/repo"
 cd "$T/repo"
