@@ -62,7 +62,7 @@ r=next(r for r in b["runs"] if r["task"]=="complete")
 assert r["queue"]["id"]=="complete" and r["question"]=="Proceed?"
 assert b["queues"][0]["running"]==int(sys.argv[1])' "$1"
 }
-board 5
+board 6
 db="${q%/*}/factory.sqlite3"
 [[ ! -e "$db" ]]
 mkdir "$q/pending"
@@ -79,7 +79,7 @@ with open(sys.argv[1], "a") as lock:
     assert result.returncode and "legacy supervisor" in result.stderr, result
 PY
 mv "$q/pending/before" "$q/running/before"
-board 5
+board 6
 echo "ok   conflicting legacy claims abort migration without hiding the original queue"
 python3 -B - "$here/bin" "${q%/*}" <<'PY'
 import sys
@@ -122,7 +122,7 @@ if grep -q 'foreign report' "$T/legacy-list"; then exit 1; fi
 grep -q '^unicode  pending ' "$T/legacy-list"
 agent-queue recover
 agent-queue recover
-board 2
+board 3
 [[ "$(agent-state get "$orphan" status)" == failed ]]
 grep -qx 'status: failed' "$orphan/state.md"
 [[ "$(agent-state get "${q%/*}/runs/unbound" status)" == running ]]
@@ -229,3 +229,55 @@ agent-queue drop-pending "$aj" "repo" "answered drop" "$(pending_job_revision "$
 [[ "$(agent-state get "$bound" status)" == abandoned ]]
 grep -qx 'status: abandoned' "$bound/state.md"
 echo "ok   drop-pending retires the answered run and refuses a stale revision after claim"
+
+# Ordinary drop also retires an answered job's run; it is never interactively discoverable.
+dj="$(agent-queue add "answered drop ordinary")"
+dc="$(queue claim "$dj")"
+dbound="$(FACTORY_CLAIM="$dj:${dc%%$'\n'*}" agent-state run "do" "answered drop ordinary")"
+queue finish "$dj" "${dc%%$'\n'*}" 4
+agent-queue answer "$dj" "yes"
+[[ -z "$(agent-state find "do" "answered drop ordinary")" ]]
+agent-queue drop "$dj"
+[[ "$(agent-state get "$dbound" status)" == abandoned ]]
+grep -qx 'status: abandoned' "$dbound/state.md"
+echo "ok   ordinary drop retires an answered run and it is not interactively discoverable"
+
+# A stale claim token binds nothing and leaves no orphan directory behind.
+root="$(agent-state root)"
+before="$(find "$root/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+oj="$(agent-queue add "orphan token")"
+oc="$(queue claim "$oj")"
+tok="${oc%%$'\n'*}"
+python3 - "$db" "$oj" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as conn:
+    conn.execute("DELETE FROM leases WHERE item=?", (sys.argv[2],))
+PY
+if FACTORY_CLAIM="$oj:$tok" agent-state run "do" "orphan token" >/dev/null 2>"$T/orphan.err"; then exit 1; fi
+grep -q "lost claim" "$T/orphan.err"
+after="$(find "$root/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+[[ "$before" == "$after" ]]
+echo "ok   a stale claim token leaves no orphan directory"
+
+exp="$(agent-queue add "expire before resume" --files src)"
+lease="$(queue claim "$exp")"
+expired="$(FACTORY_CLAIM="$exp:${lease%%$'\n'*}" agent-state run "do" "expire before resume")"
+python3 - "$db" "$expired" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as conn:
+    conn.execute("UPDATE budgets SET deadline=1 WHERE dir=?", (sys.argv[2],))
+PY
+rc=0
+agent-state set "$expired" status=running 2>/dev/null || rc=$?
+[[ "$rc" == 4 && "$(agent-state get "$expired" budget_block)" == "duration limit reached" ]]
+queue finish "$exp" "${lease%%$'\n'*}" 4
+agent-queue drop "$exp"
+[[ "$(agent-state get "$expired" status)" == abandoned ]]
+if agent-state set "$expired" status=running 2>/dev/null; then exit 1; fi
+echo "ok   queue resume enforces deadlines and drop retires blocked runs"
+
+# Literal --files workflow arguments survive the headless handoff unchanged.
+agent-queue add "literal files" -- --files literal >/dev/null
+agent-queue run -j 1
+grep -F -- "-p /do literal files --files literal --permission-mode auto" "$AGENT_STATE_DIR/launches"
+echo "ok   literal --files survives the headless handoff"

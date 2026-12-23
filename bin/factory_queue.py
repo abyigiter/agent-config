@@ -1,18 +1,17 @@
 """Transactional queue operations called by the agent-queue launcher."""
 import fcntl
 import json
-import math
-import os
 from pathlib import Path
-import posixpath
 import secrets
 import sqlite3
-import subprocess
 import sys
 import time
 
-from factory_state import (STATES, atomic_file, check_directory, connect, event, is_paused,
-                           pending_revision, project, read_run, snapshot, update_run)
+from factory_state import (STATES, abandon_stale, admission, atomic_file, bind_budget, check_directory,
+                           connect, defer_reason, event, helpers_active, is_paused, live,
+                           local_runs_jobs, parse_meta, pending_revision, project,
+                           PROVIDER_DEFAULT, read_run, running_capacity, running_declarations,
+                           snapshot, update_run)
 
 TTL = 60
 
@@ -22,146 +21,6 @@ def move(db, item, state, rc=None, reason=""):
     db.execute("UPDATE jobs SET state=?,rc=? WHERE id=?", (state, rc, item))
     db.execute("DELETE FROM leases WHERE item=?", (item,))
     event(db, "queue." + state, run, item, rc=rc, reason=reason)
-
-
-PROVIDER_DEFAULT = "claude"
-
-
-def shared_limits(base):
-    limits = {"global": 4, "per_repo": 2}
-    try:
-        data = json.loads((base / "factory.json").read_text())
-    except FileNotFoundError:
-        return limits
-    if not isinstance(data, dict):
-        raise ValueError("expected an object in factory.json")
-    for key in limits:
-        value = data.get(key, limits[key])
-        if type(value) is not int or value < 1:
-            raise ValueError(f"expected a positive {key} limit in factory.json")
-        limits[key] = value
-    return limits
-
-
-def normalize_path(path):
-    if not path or path == "." or path.startswith("/") or "\\" in path:
-        raise ValueError(f"invalid file path {path!r}")
-    norm = posixpath.normpath(path)
-    if norm == ".." or norm.startswith("../") or norm.startswith("/") or not norm or norm == ".":
-        raise ValueError(f"path escapes the repository: {path}")
-    return norm
-
-
-def paths_conflict(a, b):
-    """Equal paths and ancestor/descendant pairs conflict; sibling prefixes stay independent."""
-    if a == b:
-        return True
-    sa, sb = a.split("/"), b.split("/")
-    n = min(len(sa), len(sb))
-    return sa[:n] == sb[:n]
-
-
-def parse_meta(args):
-    meta = dict(paths=[], provider=PROVIDER_DEFAULT, max_seconds=None, max_retries=None,
-                max_reviews=None, max_usd=None)
-    workflow = []
-    args = iter(args)
-    for arg in args:
-        if arg == "--":
-            workflow.extend(args)
-            break
-        if arg not in ("--files", "--provider", "--max-seconds", "--max-retries", "--max-reviews", "--max-usd"):
-            workflow.append(arg)
-            continue
-        value = next(args, None)
-        if not value or value.startswith("--"):
-            raise ValueError(f"{arg} needs a value")
-        if arg == "--files":
-            meta["paths"].append(normalize_path(value))
-        elif arg == "--provider":
-            meta["provider"] = value
-        elif arg == "--max-usd":
-            amount = float(value)
-            if not math.isfinite(amount) or amount < 0:
-                raise ValueError("invalid dollar cap")
-            meta["max_usd"] = amount
-        else:
-            number = int(value)
-            if not (1 if arg == "--max-seconds" else 0) <= number < 2**63:
-                raise ValueError(f"invalid {arg} limit")
-            meta[arg[2:].replace("-", "_")] = number
-    meta["workflow"] = " ".join(workflow)
-    return meta
-
-
-def claude_cache_exhausted():
-    """Claude Code's own usage cache (~/.claude/statusline/.usage-cache.json), written by
-    herdr/mods/agent-usage/claude-statusline.mjs. Top-level `fiveHour`/`sevenDay` are peak
-    percentages and their `*Resets` are Unix milliseconds."""
-    path = Path.home() / ".claude" / "statusline" / ".usage-cache.json"
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict):
-        return False
-    now = time.time() * 1000
-    for key in ("fiveHour", "sevenDay"):
-        pct, resets = data.get(key), data.get(key + "Resets")
-        if type(pct) in (int, float) and 0 <= pct <= 100 \
-                and type(resets) in (int, float) and resets > now and pct >= 100:
-            return True
-    return False
-
-
-def quota_exhausted(provider):
-    cache = Path.home() / ".local/state/herdr-usage/quotas"
-    account = os.environ.get("PI_HERDR_ACCOUNT") or None
-    now = time.time() * 1000
-    latest = {}
-    for path in cache.glob("*.json"):
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict) or data.get("v") != 1 or data.get("provider") != provider:
-            continue
-        at = data.get("at")
-        if data.get("account") != account or type(at) not in (int, float) or not 0 < at <= now:
-            continue
-        for name in ("week", "fiveHour"):
-            window = data.get(name)
-            if not isinstance(window, dict):
-                continue
-            pct, resets = window.get("pct"), window.get("resets")
-            if type(pct) not in (int, float) or not 0 <= pct <= 100 or type(resets) is not int or resets <= now:
-                continue
-            if name not in latest or at > latest[name][0]:
-                latest[name] = at, pct
-            elif at == latest[name][0] and pct != latest[name][1]:
-                latest[name] = at, None
-    if any(pct == 100 for _, pct in latest.values()):
-        return True
-    return provider == "claude" and claude_cache_exhausted()
-
-
-def defer_reason(limits, running, global_running, paused, meta, provider):
-    """Read-only: why a pending item cannot be admitted, or None when eligible."""
-    if paused:
-        return "queue paused"
-    if global_running >= limits["global"]:
-        return "global limit reached"
-    if len(running) >= limits["per_repo"]:
-        return "repository limit reached"
-    if meta and meta.get("paths"):
-        declared = json.loads(meta["paths"])
-        for job in running:
-            if job.get("paths") and any(paths_conflict(mine, other)
-                                          for mine in declared for other in json.loads(job["paths"])):
-                return "conflicting files: " + job["id"]
-    if quota_exhausted(provider):
-        return "provider quota exhausted"
-    return None
 
 
 def claim_item(db, root, item):
@@ -181,72 +40,29 @@ def claim_item(db, root, item):
 
 
 def admit(root, item):
-    db = connect(root)
-    limits = shared_limits(root.parent)
-    # All dispatchers take the same lock through COMMIT. Sibling databases may still be v1.
-    with (root.parent / ".factory-admission.lock").open("a") as lock, db:
-        fcntl.lockf(lock, fcntl.LOCK_EX)
-        total = 0
-        for sibling_dir in root.parent.iterdir():
-            if not sibling_dir.is_dir() or sibling_dir == root:
-                continue
-            sibling = connect(sibling_dir, readonly=True)
-            if sibling is not None:
-                try:
-                    total += sibling.execute("SELECT count(*) FROM jobs WHERE state='running'").fetchone()[0]
-                finally:
-                    sibling.close()
-            else:
-                # Unmigrated legacy sibling: count its running jobs from the file queue.
-                try:
-                    _, jobs, _ = snapshot(sibling_dir)
-                except (ValueError, OSError) as err:
-                    raise ValueError(f"unreadable sibling repository {sibling_dir}: {err}")
-                total += sum(1 for job in jobs.values() if job.get("state") == "running")
-        db.execute("BEGIN IMMEDIATE")
+    with admission(root) as (db, limits, siblings):
         if not db.execute("SELECT 1 FROM jobs WHERE id=? AND state='pending'", (item,)).fetchone():
             return ""
-        running = [dict(row) for row in db.execute("""SELECT id,paths FROM jobs LEFT JOIN job_meta ON item=id
-                                                      WHERE state='running'""").fetchall()]
-        meta = db.execute("SELECT * FROM job_meta WHERE item=?", (item,)).fetchone()
-        meta = dict(meta) if meta else None
-        reason = defer_reason(limits, running, total + len(running), is_paused(db), meta,
-                              meta["provider"] if meta else PROVIDER_DEFAULT)
+        runs, jobs = local_runs_jobs(db)
+        per_repo = running_capacity(runs, jobs)
+        job_meta = {row["item"]: dict(row) for row in db.execute("SELECT * FROM job_meta")}
+        running = running_declarations(runs, jobs, job_meta)
+        meta = job_meta.get(item)
+        provider = meta["provider"] if meta else PROVIDER_DEFAULT
+        reason = defer_reason(limits, running, siblings + per_repo, per_repo, is_paused(db), meta, provider)
         if reason:
             return "DEFER " + reason
-        return claim_item(db, root, item) or ""
-
-
-def live(phase, child, directory):
-    if phase == "pid" and child.isdigit() and int(child) > 0:
-        try:
-            os.kill(int(child), 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-    if phase == "terminal" and child and not (Path(directory) / ".exited").exists():
-        try:
-            result = subprocess.check_output(["hc", "get", child], timeout=5, stderr=subprocess.DEVNULL)
-            return json.loads(result).get("state") == "live"
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return False
-    return False
-
-
-def helpers_active(directory):
-    if not directory or not (Path(directory) / ".helpers.lock").exists():
-        return False
-    with (Path(directory) / ".helpers.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-    return False
+        claim = claim_item(db, root, item)
+        if claim and jobs[item]["run"]:
+            bind_budget(db, jobs[item]["run"], item, meta, limits.get("default_budget"))
+        return claim or ""
 
 
 def recover(db, root):
+    # Persist the 24-hour abandonment rule before reconciling leases and projecting runs.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        abandon_stale(db)
     stale = db.execute("""SELECT * FROM leases JOIN jobs ON jobs.id=leases.item
                          WHERE heartbeat <= ?""", (time.time() - TTL,)).fetchall()
     for row in stale:
@@ -291,9 +107,12 @@ def transition(db, root, cmd, item, *args):
     if cmd == "drop":
         if row["state"] not in ("pending", "blocked", "failed"):
             raise ValueError(f"item {item} is {row['state']}")
+        if directory and read_run(db, directory)[0].get("status") in ("running", "blocked", "failed"):
+            # Dropping job_meta must not turn the linked run into a resumable direct run.
+            update_run(db, directory, {"status": "abandoned"}, retiring=True)
         db.execute("DELETE FROM jobs WHERE id=?", (item,))
         event(db, "queue.dropped", directory, item)
-        return
+        return directory
     if cmd == "answer":
         if row["state"] != "blocked":
             raise ValueError(f"no blocked item {item}")
@@ -391,12 +210,7 @@ def main(root, cmd, *args):
                 raise ValueError(f"item {item} is {row['state']}, not pending")
             if row["task"] != task or pending_revision(db, item) != revision:
                 raise ValueError(f"item {item} changed, refresh the board")
-            directory = row["run"]
-            if directory and read_run(db, directory)[0].get("status") == "running":
-                # An answered job owns a run that answer set back to running; retire it.
-                update_run(db, directory, {"status": "abandoned"})
-            db.execute("DELETE FROM jobs WHERE id=? AND state='pending'", (item,))
-            event(db, "queue.dropped", directory, item)
+            directory = transition(db, root, "drop", item)
         if directory and Path(directory).is_dir():
             project(db, root, directory)
         return
@@ -423,7 +237,7 @@ def main(root, cmd, *args):
         with db:
             db.execute("BEGIN IMMEDIATE")
             result = transition(db, root, cmd, *args)
-    if cmd in ("answer", "finish") and result:
+    if cmd in ("answer", "finish", "drop") and result:
         project(db, root, result)
         if cmd == "answer":
             print(f"{args[0]} queued again; run: agent-queue run")

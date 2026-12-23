@@ -2,9 +2,13 @@
 description: Wraps the built-in /code-review and always posts inline PR comments (adds --comment). Named cr so it does not shadow code-review.
 argument-hint: [level] [PR number, branch, or path]
 ---
+Before choosing an execution mode, a top-level invocation must follow Run state in `~/.claude/workflow-panes.md`. Run `agent-state run cr "<task>"` with the review arguments as the task. Stop on denial before launching or posting. Use the returned directory in either mode and record the result with `agent-state set <dir> status=done` after verification, or `status=failed` on failure. A nested helper (`HC_AGENT_ROLE` set) uses its parent run and leaves admission and completion to the parent.
+
 **Pane (Herdr).** If `HC_TERMINAL_ID` is set and `HC_AGENT_ROLE` is not, run the review as a live pane instead, per `~/.claude/workflow-panes.md` (role `cr`, `--fresh`, command `claude --permission-mode auto`, workflow name `cr`). The pane's task is exactly: `Run /cr $ARGUMENTS and follow it fully, including its verification step. Your report: the review URL, the finding counts per section, and the verification result.` Return that report and stop; do not run the steps below yourself. If `hc-agent` exits 3, continue below.
 
-Call the Skill tool with skill `code-review`. Set `args` to `$ARGUMENTS --comment` followed by a newline and the ENTIRE posting rules block below, copied verbatim. The skill runs in a forked agent that cannot see this file, so rules left out of `args` are never followed. Do nothing else first.
+Before a top-level fallback review, including after exit 3, run `agent-state budget <dir> review`. Stop on any refusal before launching or posting and preserve the blocked status. Skip this charge inside a helper because `hc-agent` already charged the `cr` dispatch.
+
+After admission and the review charge, call the Skill tool with skill `code-review`. Set `args` to `$ARGUMENTS --comment` followed by a newline and the ENTIRE posting rules block below, copied verbatim. The skill runs in a forked agent that cannot see this file, so rules left out of `args` are never followed.
 
 After the agent finishes, verify with `gh api repos/{owner}/{repo}/pulls/{pr}/reviews`: exactly ONE new review by the user, with a non-empty body. If there are several or the body is empty, say so plainly and offer the delete-and-repost fix. Never report success without this check.
 

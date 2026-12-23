@@ -78,6 +78,15 @@ with tempfile.TemporaryDirectory() as tmp:
     statusline.write_text(json.dumps(dict(fiveHour=100, fiveHourResets=now-1000)))
     (cache/"pi-claude.json").write_text(json.dumps(reading))
     assert "quota" in admit((repo, quota))
+    pi_dir = home / ".pi/agent"
+    pi_dir.mkdir(parents=True)
+    (pi_dir/"settings.json").write_text('{"defaultProvider":"anthropic"}')
+    (home/"pi").write_text('#!/bin/sh\ntouch "$HOME/pi-launched"\n')
+    (home/"pi").chmod(0o755)
+    refused = subprocess.run(["agent-run", "--pi", "implement", "quota"], cwd=repo, text=True,
+                             env=dict(env, PI_CODING_AGENT_DIR=str(pi_dir)), capture_output=True, timeout=20)
+    assert refused.returncode == 4 and "quota" in refused.stderr and not refused.stdout
+    assert not (home/"pi-launched").exists()
     print("ok   normalized file conflicts and exhausted quota defer before a run exists")
 
     # A real v1 snapshot has no policy, budget or action tables.
@@ -271,4 +280,128 @@ print(json.dumps({"terminal":"fake-child"}))
     assert r["budget"]["reviews"] == 1
     assert not (base/"legacy/factory.sqlite3").exists()
     print("ok   board reports pause, wait reasons and remaining budgets read-only")
+
+    # Direct (unclaimed) runs admit through the same limits and bind a budget before any work.
+    # Isolate from the synthetic Claude quota created earlier and pick an explicit provider.
+    env["AGENT_RUN_PROVIDER"] = "unknown"
+    for quota in list((home / ".local/state/herdr-usage/quotas").glob("*.json")) + \
+            list((home / ".claude/statusline").glob("*.json")):
+        quota.unlink()
+    direct_repo = home / "direct"
+    direct_repo.mkdir()
+    run(direct_repo, "git", "init", "-q", "-b", "main")
+    (base/"factory.json").write_text(json.dumps({"global": 1000, "per_repo": 1}))
+
+    def direct(task):
+        return subprocess.run(["agent-state", "run", "implement", task], env=env, cwd=direct_repo,
+                              capture_output=True, text=True, timeout=20)
+
+    first = direct("first")
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    first_dir = first.stdout.strip()
+    assert Path(first_dir).is_dir()
+    budget = db(direct_repo).execute(
+        "SELECT max_seconds, started, deadline FROM budgets WHERE dir=?", (first_dir,)).fetchall()
+    assert budget == [(None, None, None)], budget
+
+    second = direct("second")
+    assert second.returncode == 4 and "limit" in second.stderr.strip(), (second.returncode, second.stderr)
+    assert not second.stdout
+    assert db(direct_repo).execute("SELECT count(*) FROM runs").fetchone()[0] == 1
+    assert db(direct_repo).execute("SELECT count(*) FROM budgets").fetchone()[0] == 1
+    assert len(list((base/"direct"/"runs").iterdir())) == 1
+    print("ok   direct admission is mandatory and denied work leaves no run, budget or directory")
+
+    # A configured default budget binds and starts its deadline before the run returns.
+    (base/"factory.json").write_text(json.dumps(
+        {"global": 2000, "per_repo": 20, "default_budget": {"max_seconds": 5}}))
+    third = direct("third")
+    assert third.returncode == 0, third.stderr
+    third_dir = third.stdout.strip()
+    row = db(direct_repo).execute(
+        "SELECT max_seconds, started IS NOT NULL, deadline IS NOT NULL FROM budgets WHERE dir=?",
+        (third_dir,)).fetchone()
+    assert row == (5, 1, 1), row
+    print("ok   a direct run binds the configured budget and starts its deadline before work")
+
+    # A direct declaration conflicts with a running queue job's overlapping path, both ways.
+    conflict_repo = home / "conflict"
+    conflict_repo.mkdir()
+    run(conflict_repo, "git", "init", "-q", "-b", "main")
+    (base/"factory.json").write_text(json.dumps({"global": 1000, "per_repo": 1000}))
+    job = add(conflict_repo, "job", "--files", "src/view/a.js")
+    assert not admit((conflict_repo, job)).startswith("DEFER")
+    denied = subprocess.run(["agent-state", "run", "implement", "overlap", "--files", "src"],
+                            env=env, cwd=conflict_repo, capture_output=True, text=True, timeout=20)
+    assert denied.returncode == 4 and "conflict" in denied.stderr, (denied.returncode, denied.stderr)
+    assert not denied.stdout
+    print("ok   a direct declaration conflicts with a running queue job's ancestor path")
+
+    # A stale direct run cannot reclaim capacity without a fresh admission (fresh base, global 1).
+    base2 = home / "state2"; base2.mkdir()
+    env2 = dict(env, AGENT_STATE_DIR=str(base2))
+    (base2/"factory.json").write_text(json.dumps({"global": 1, "per_repo": 1}))
+    stale_a = home / "stale-a"; stale_a.mkdir()
+    stale_b = home / "stale-b"; stale_b.mkdir()
+    for repo in (stale_a, stale_b):
+        subprocess.run(["git", "init", "-q", "-b", "main"], env=env2, cwd=repo, check=True)
+    first = subprocess.run(["agent-state", "run", "implement", "old"], env=env2, cwd=stale_a,
+                           capture_output=True, text=True, timeout=20)
+    assert first.returncode == 0, first.stderr
+    stale_dir = first.stdout.strip()
+    with sqlite3.connect(base2/"stale-a"/"factory.sqlite3") as conn:
+        conn.execute("UPDATE runs SET updated=1 WHERE dir=?", (stale_dir,))
+    second = subprocess.run(["agent-state", "run", "implement", "new"], env=env2, cwd=stale_b,
+                            capture_output=True, text=True, timeout=20)
+    assert second.returncode == 0, second.stderr
+    refresh = subprocess.run(["agent-state", "set", stale_dir, "step=2"], env=env2, cwd=stale_a,
+                             capture_output=True, text=True, timeout=20)
+    assert refresh.returncode == 4 and "limit" in refresh.stderr, (refresh.returncode, refresh.stderr)
+    print("ok   a stale direct run needs admission before its timestamp is refreshed")
+
+    # File-only (legacy) stale state is imported before the refresh is judged, so it is denied too.
+    legacy_repo = home / "stale-legacy"; legacy_repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], env=env2, cwd=legacy_repo, check=True)
+    legacy_run = base2 / "stale-legacy" / "runs" / "implement-old-20200101000000"
+    legacy_run.mkdir(parents=True)
+    (legacy_run / "state.md").write_text(
+        "workflow: implement\ntask: old\nstatus: running\nstep: 0\nrepo: stale-legacy\n")
+    os.utime(str(legacy_run / "state.md"), (1, 1))
+    refresh2 = subprocess.run(["agent-state", "set", str(legacy_run), "step=2"], env=env2, cwd=legacy_repo,
+                              capture_output=True, text=True, timeout=20)
+    assert refresh2.returncode == 4 and "limit" in refresh2.stderr, (refresh2.returncode, refresh2.stderr)
+    print("ok   a stale file-only run needs admission before its timestamp is refreshed")
+
+    def state(repo, *args, rc=0):
+        result = subprocess.run(["agent-state", *args], env=env2, cwd=repo,
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == rc, (args, result.stdout, result.stderr)
+        return result.stdout.strip()
+
+    state(stale_b, "set", second.stdout.strip(), "status=done")
+    state(stale_a, "budget", stale_dir, "worker", rc=4)
+    (base2/"factory.json").write_text('{"global":1,"default_budget":{"max_seconds":300}}')
+    state(stale_b, "set", legacy_run, "status=running", rc=2)
+    state(legacy_repo, "set", legacy_run, "status=running")
+    state(stale_a, "run", "implement", "no room", rc=4)
+    state(legacy_repo, "set", legacy_run, "paths=[]", rc=2)
+    state(legacy_repo, "set", legacy_run, "status=blocked")
+    with sqlite3.connect(legacy_run.parents[1]/"factory.sqlite3") as conn:
+        assert conn.execute("SELECT deadline FROM budgets").fetchone()[0] > time.time()
+        conn.execute("UPDATE budgets SET deadline=1")
+    state(stale_a, "set", stale_dir, "status=running")
+    state(legacy_repo, "set", legacy_run, "status=running", rc=4)
+    assert state(legacy_repo, "get", legacy_run, "budget_block") == "duration limit reached"
+    print("ok   legacy readmission holds capacity and persists expiry even while full")
+    with sqlite3.connect(base2/"stale-a"/"factory.sqlite3") as conn:
+        conn.execute("UPDATE budgets SET deadline=1 WHERE dir=?", (stale_dir,))
+    state(stale_a, "set", stale_dir, "status=done", rc=4)
+    assert state(stale_a, "get", stale_dir, "status") == "blocked"
+    answered = state(stale_b, "run", "implement", "released after expiry")
+    state(stale_b, "set", answered, "status=blocked")
+    with sqlite3.connect(base2/"stale-b"/"factory.sqlite3") as conn:
+        conn.execute("UPDATE budgets SET deadline=1 WHERE dir=?", (answered,))
+    state(stale_b, "set", answered, "status=done", rc=4)
+    assert state(stale_b, "get", answered, "budget_block") == "duration limit reached"
+    print("ok   expired interactive completion persists a block and releases its slot")
 PY
