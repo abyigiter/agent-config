@@ -23,14 +23,17 @@
 #                                          those with `git worktree remove` (never --force, branches are kept)
 #   agent-state set <dir> key=value ...    update state.md
 #   agent-state get <dir> <key>            print a state.md value
+#   agent-state events [<dir>]             JSON lines for this repository or a single run
 #   agent-state check <dir> -- <cmd...>    run cmd, append it, its output tail and exit code to <dir>/checks.txt, exit with its code
 #   agent-state precheck <dir> -- <cmd...> check a planned check without running it: the program is on PATH and, for
 #                                          make, `make -n` accepts the directory and target; appends the result to
 #                                          <dir>/precheck.txt, exits 0 (ok) or 1 (broken, with the reason)
 set -euo pipefail
 setopt extended_glob
+storage="${0:A:h}/factory_state.py"
 
 base="${AGENT_STATE_DIR:-$HOME/.agents/repos}"
+base="${base%/}"
 usage() { sed -n '/^#   agent-state/s/^#   //p' "$0" >&2; exit 2; }
 die() { print -u2 "agent-state: $*"; exit 2; }
 
@@ -103,78 +106,42 @@ slugify() {
 
 valid_workflow() { [[ "${1:-}" == [a-z0-9]([a-z0-9-])# ]] || die "workflow is lowercase letters, digits and -"; }
 
-valid_dir() { [[ "${1:-}" == "$base"/*/runs/* && -f "$1/state.md" ]] || die "not a run dir under $base: ${1:-}"; }
-
-get() { valid_dir "$1"; K="$2" awk 'BEGIN{k=ENVIRON["K"]} index($0,k": ")==1{print substr($0,length(k)+3); exit}' "$1/state.md"; }
-
-set_state() {
-  local d="$1" kv lockfd tmp; shift
-  valid_dir "$d"
-  for kv in "$@"; do
-    [[ "$kv" == [a-z_]([a-z0-9_])#=* ]] || die "set needs key=value, key is lowercase letters, digits and _: $kv"
-  done
-  zmodload zsh/system
-  # Lock a stable inode: publishing replaces state.md itself.
-  : >> "$d/.state.lock"
-  zsystem flock -f lockfd "$d/.state.lock"
-  tmp="$(mktemp "$d/state.md.XXXXXX")"
-  print -rl -- "${@//$'\n'/ }" | awk -F': ' '
-    NR==FNR { i=index($0,"="); updates[substr($0,1,i-1)]=substr($0,i+1); next }
-    $1 in updates { print $1 ": " updates[$1]; delete updates[$1]; next }
-    { print }
-    END { for (k in updates) print k ": " updates[k] }
-  ' - "$d/state.md" > "$tmp" && mv "$tmp" "$d/state.md" || { rm -f "$tmp"; die "cannot update $d/state.md"; }
-  zsystem flock -u $lockfd
+valid_dir() {
+  [[ "${1:-}" == "$base"/*/runs/* && -d "$1" && "${1:h:h:h:A}" == "${base:A}" &&
+    ( -f "$1/state.md" || -f "${1:h:h}/factory.sqlite3" ) ]] || die "not a run dir under $base: ${1:-}"
 }
+
+store() { python3 "$storage" "$@"; }
+get() { valid_dir "$1"; store "${1:h:h}" get "$@"; }
+set_state() { valid_dir "$1"; store "${1:h:h}" set "$@"; }
 
 new_run() {
   local wf="${1:-}" task="${2:-}" r d ts n=1
   valid_workflow "$wf"
   if [[ -n "${AGENT_STATE_RUN:-}" ]]; then
-    [[ -f "$AGENT_STATE_RUN/state.md" ]] || die "AGENT_STATE_RUN is not a run dir: $AGENT_STATE_RUN"
+    get "$AGENT_STATE_RUN" status >/dev/null
     print -r -- "$AGENT_STATE_RUN"; return
   fi
   r="$(root)"; ts="$(date +%Y%m%d-%H%M%S)"
-  gc_runs "$r"
   d="$r/runs/$wf-$(slugify "$task")-$ts"
   while ! mkdir "$d" 2>/dev/null; do n=$((n+1)); d="$r/runs/$wf-$(slugify "$task")-$ts-$n"; done
   task="${task//$'\n'/ }"
-  print -r -- "workflow: $wf
-task: ${task[1,200]}
-status: running
-step: 0
-repo: ${r:t}
-branch: $(git branch --show-current 2>/dev/null || true)
-worktree: $(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")
-created: $(date +%FT%T%z)${HC_TERMINAL_ID:+
-terminal: $HC_TERMINAL_ID}" > "$d/state.md"
+  store "$r" create "$d" "workflow=$wf" "task=${task[1,200]}" status=running step=0 "repo=${r:t}" \
+    "branch=$(git branch --show-current 2>/dev/null || true)" \
+    "worktree=$(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")" \
+    "created=$(date +%FT%T%z)" ${HC_TERMINAL_ID:+"terminal=$HC_TERMINAL_ID"}
   git status --short > "$d/start-status.txt" 2>/dev/null || true
   print -r -- "$d"
 }
 
 find_run() {
-  local wf="${1:-}" task="${2:-}" r d days="${AGENT_STATE_MAX_AGE_DAYS:-7}" slug
-  valid_workflow "$wf"
-  r="$(root)"; slug="$(slugify "$task")"
-  for d in "$r"/runs/"$wf-$slug"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*(/NOn); do
-    [[ "$(get "$d" status)" == running ]] || continue
-    [[ -n "$(find "$d/state.md" -mtime "-$days" 2>/dev/null)" ]] || continue
-    print -r -- "$d"; return 0
-  done
-}
-
-# Runs left at running with no change for a day were dropped; resume must not pick them up.
-gc_runs() {
-  local f
-  for f in "$1"/runs/*/state.md(N.mh+24); do
-    [[ "$(get "${f:h}" status)" == running ]] && set_state "${f:h}" status=abandoned
-  done
-  return 0
+  valid_workflow "${1:-}"
+  store "$(root)" find "$1-$(slugify "${2:-}")" "${AGENT_STATE_MAX_AGE_DAYS:-7}"
 }
 
 worktree() {
   local d="${1:-}" br="${2:-}" common main p from r lockfd owner
-  valid_dir "$d"
+  get "$d" status >/dev/null
   [[ "$br" == [A-Za-z0-9]([A-Za-z0-9._/-])# ]] || die "branch is letters, digits, . _ / -: $br"
   common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "not in a git repo"
   [[ "${common:t}" == .git ]] || die "no main checkout (bare repo): $common"
@@ -187,14 +154,8 @@ worktree() {
   zsystem flock -f lockfd "$r/.worktree.lock"
   p="$(git worktree list --porcelain | B="refs/heads/$br" awk '/^worktree /{w=substr($0,10)} $0=="branch "ENVIRON["B"]&& !f{print w; f=1}')"
   [[ -z "$p" || "$p" == "$main/.worktree/"* ]] || die "$br is checked out outside managed worktrees: $p"
-  owner="$(SELF="${d:A}/state.md" BR="$br" WT="${p:-$main/.worktree/$(slugify "$br")}" awk '
-    FNR==1 { active=claimed=0 }
-    FILENAME==ENVIRON["SELF"] { next }
-    /^status: running$/ || /^steward: (watching|fixing)/ { active=1 }
-    $0=="branch: "ENVIRON["BR"] || $0=="worktree: "ENVIRON["WT"] { claimed=1 }
-    active && claimed { print FILENAME; exit }
-  ' "${r:A}"/runs/*/state.md)"
-  [[ -z "$owner" ]] || die "$br is owned by another run: ${owner:h}"
+  owner="$(store "$r" owner "$d" "$br" "${p:-$main/.worktree/$(slugify "$br")}")"
+  [[ -z "$owner" ]] || die "$br is owned by another run: $owner"
   if [[ -z "$p" ]]; then
     p="$main/.worktree/$(slugify "$br")"
     [[ ! -e "$p" ]] || die "$p exists on another branch: pick another branch name"
@@ -217,9 +178,7 @@ prune() {
   main="${common:h}"
   dflt="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
   r="$(root)"
-  for f in "$r"/runs/*/state.md(N.); do
-    [[ "$(get "${f:h}" status)" == running ]] && used+=("$(get "${f:h}" worktree)")
-  done
+  used=("${(@f)$(store "$r" used)}")
   while IFS=$'\t' read -r wt head br; do
     [[ "$wt" == "$main"/.worktree/* ]] || continue
     why=""
@@ -285,6 +244,8 @@ case "$cmd" in
   worktree) (( $# == 2 )) || usage; worktree "$@" ;;
   prune) prune "$@" ;;
   get) (( $# == 2 )) || usage; get "$@" ;;
+  events) (( $# <= 1 )) || usage
+    if (( $# )); then valid_dir "$1"; store "${1:h:h}" events "$1"; else store "$(root)" events; fi ;;
   set) (( $# >= 2 )) || usage; set_state "$@" ;;
   check) check_cmd "$@" ;;
   precheck) precheck_cmd "$@" ;;

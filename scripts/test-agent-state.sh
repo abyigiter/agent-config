@@ -28,6 +28,7 @@ mkdir "$T/p/plain"
 check "not a git repo: key is the directory name" '[[ "$(key "$T/p/plain")" == plain ]]'
 
 REPO="$T/p/my-app"
+r="$(as root)"
 mem="$(as memory)"
 check "memory.md is created under the state dir" '[[ "$mem" == "$T/state/owner-repo/memory.md" && -f "$mem" ]]'
 as learn "run make -C apps/api test" >/dev/null
@@ -42,11 +43,31 @@ as set "$d" step=3 plan="/x y/plan.md" >/dev/null
 check "set updates and adds keys, get reads them" '[[ "$(as get "$d" step)" == 3 && "$(as get "$d" plan)" == "/x y/plan.md" ]]'
 check "find returns the unfinished run of the same task" '[[ "$(as find implement "Add input validation!")" == "$d" ]]'
 check "find ignores another task and another workflow" '[[ -z "$(as find implement "something else")" && -z "$(as find debug "Add input validation!")" ]]'
-touch -t 200001010000 "$d/state.md"
+python3 - "$r/factory.sqlite3" "$d" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE runs SET updated=946684800 WHERE dir=?", (sys.argv[2],))
+PY
 check "find ignores a run older than 7 days" '[[ -z "$(as find implement "Add input validation!")" ]]'
-touch "$d/state.md"
 as set "$d" status=done >/dev/null
 check "find ignores a finished run" '[[ -z "$(as find implement "Add input validation!")" ]]'
+
+rc=0; as set "$d" status=running >/dev/null 2>&1 || rc=$?
+check "done cannot return to running" '[[ $rc == 2 ]]'
+as events "$d" | python3 -c '
+import json, sys
+events = [json.loads(line) for line in sys.stdin]
+assert [e["kind"] for e in events] == ["run.created", "run.updated", "run.updated"]
+assert all(e["run"] == sys.argv[1] for e in events)
+assert [e["id"] for e in events] == sorted({e["id"] for e in events})
+assert events[-1]["data"]["changes"]["status"] == "done"
+' "$d"
+echo "ok   event history contains only committed transitions in order"
+
+interactive="$(as run debug "answer in tab")"
+as set "$interactive" status=blocked
+as set "$interactive" status=done
+check "interactive answer can complete a blocked run" '[[ "$(as get "$interactive" status)" == "done" ]]'
 
 rc=0; as check "$d" -- sh -c 'echo boom; exit 3' >/dev/null 2>&1 || rc=$?
 check "check keeps the command's exit code and logs command, output and exit to checks.txt" '[[ $rc == 3 ]] && grep -q "^exit 3$" "$d/checks.txt" && grep -q boom "$d/checks.txt"'
@@ -99,7 +120,63 @@ check "released worktree has exactly one new owner" '[[ ( $a == 0 && $b == 2 ) |
 rc=0; as worktree "$d3" "$(git -C "$REPO" branch --show-current)" >/dev/null 2>&1 || rc=$?
 check "cannot claim the main checkout" '[[ $rc == 2 ]]'
 
+# Legacy runs written before SQLite are read without a database and imported on the first mutation.
+mkrepo "$T/p/legacy"
+LEGREPO="$T/p/legacy"
+legacy_root="$T/state/legacy"
+legacy_d="$legacy_root/runs/implement-add-input-validation-20250101000000"
+mkdir -p "$legacy_d"
+printf 'workflow: implement\ntask: Add input validation!\nstatus: running\nstep: 0\nrepo: legacy\n' > "$legacy_d/state.md"
+: > "$legacy_d/start-status.txt"
+check "get reads a legacy run without creating the database" \
+  '[[ "$(cd "$LEGREPO" && "$AS" get "$legacy_d" status)" == running && ! -e "$legacy_root/factory.sqlite3" ]]'
+(cd "$LEGREPO" && "$AS" set "$legacy_d" step=1) >/dev/null
+legacy_rows="$(as events "$legacy_d" | grep -c 'run.imported')"
+check "legacy run import keeps the run row and its artifacts" \
+  '[[ "$legacy_rows" == 1 && -f "$legacy_d/state.md" && -f "$legacy_d/start-status.txt" ]] && grep -q "^task: Add input validation!$" "$legacy_d/state.md" && grep -q "^step: 1$" "$legacy_d/state.md"'
+
+# Recovery repairs a missing state.md projection from the committed run.
+d5="$(as run implement "repair projection")"
+as set "$d5" step=7 >/dev/null
+mv "$d5/state.md" "$T/original"
+echo 'step: stale' > "$legacy_d/state.md"
+(cd "$LEGREPO" && "$here/bin/agent-queue" recover)
+check "recover restores stale fields" 'grep -qx "step: 1" "$legacy_d/state.md"'
+(cd "$REPO" && "$here/bin/agent-queue" recover) >/dev/null 2>&1
+check "recover repairs a missing state.md projection" \
+  '[[ -f "$d5/state.md" ]] && grep -q "^step: 7$" "$d5/state.md"'
+
+d6="$(as run implement "corrupt projection")"
+as set "$d6" step=3 >/dev/null
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"\xff\xfe\x00")' "$d6/state.md"
+rc=0; (cd "$REPO" && "$here/bin/agent-queue" recover) >/dev/null 2>&1 || rc=$?
+check "recover repairs an invalid UTF-8 projection" \
+  '[[ $rc == 0 ]] && grep -qx "step: 3" "$d6/state.md"'
+
+# A database copied to another AGENT_STATE_DIR still stores the original absolute run paths;
+# recovery must not project back into the original repository.
+mkdir -p "$T/state-copy/owner-repo"
+python3 - "$r/factory.sqlite3" "$T/state-copy/owner-repo/factory.sqlite3" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as src, sqlite3.connect(sys.argv[2]) as dst:
+    src.backup(dst)
+PY
+printf 'step: sentinel\n' > "$d6/state.md"
+rc=0; (cd "$REPO" && AGENT_STATE_DIR="$T/state-copy" "$here/bin/agent-queue" recover) 2>"$T/copy-error" || rc=$?
+check "recover refuses a copied database without writing the original" \
+  '[[ $rc != 0 && "$(<"$d6/state.md")" == "step: sentinel" ]] && grep -q "different state root" "$T/copy-error"'
+
 mkrepo "$T/inrepo"
+mkdir -p "$T/state/inrepo/runs" "$r/runs/unknown"
+ln -s "$d6" "$T/state/inrepo/runs/escape"
+rc=0; (cd "$T/inrepo" && "$here/bin/agent-queue" recover) 2>"$T/link-error" || rc=$?
+check "legacy symlinks cannot project outside their own repo" \
+  '[[ $rc != 0 && "$(<"$d6/state.md")" == "step: sentinel" ]] && grep -q "outside repository" "$T/link-error"'
+rc=0; as worktree "$r/runs/unknown" fix/nonexistent > /dev/null 2>&1 || rc=$?
+check "unknown run refused before creating a branch" \
+  '[[ $rc == 2 ]] && ! git -C "$REPO" show-ref --verify --quiet refs/heads/fix/nonexistent'
+check "stats skip a broken repo and keep the healthy repo" \
+  '"$here/bin/agent-stats" 2>/dev/null | grep "^implement " >/dev/null'
 rc=0; (cd "$REPO" && AGENT_STATE_DIR="$T/inrepo/state" "$AS" root >/dev/null 2>&1) || rc=$?
 check "refuses to keep state inside a git work tree" '[[ $rc == 2 && ! -e "$T/inrepo/state" ]]'
 

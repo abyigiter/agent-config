@@ -3,7 +3,11 @@
   agent-stats [days] [--repo <key>]    default: last 7 days, every repo
 Per workflow: runs, done/blocked/failed, escalated (tier > 1), replanned, review BLOCKs per run,
 provider capacity errors, median minutes. Then median minutes per role."""
-import os, re, sys, glob, statistics, datetime as dt
+import os, re, sys, glob, sqlite3, statistics, datetime as dt
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from factory_state import snapshot
 
 args = sys.argv[1:]
 repo = None
@@ -16,20 +20,20 @@ base = os.environ.get("AGENT_STATE_DIR", os.path.expanduser("~/.agents/repos"))
 since = dt.datetime.now().astimezone() - dt.timedelta(days=days)
 CAPACITY = re.compile(r"fleet_capacity_exhausted|rate.?limit(ed)?\b|\b429 Too Many", re.I)
 
-def state(d):
-    out = {}
-    for line in open(os.path.join(d, "state.md"), errors="replace"):
-        k, sep, v = line.partition(": ")
-        if sep: out[k.strip()] = v.strip()
-    return out
+def runs():
+    for root in Path(base).glob(repo or "*"):
+        if not root.is_dir():
+            continue
+        try:
+            yield from snapshot(root)[0].items()
+        except (OSError, ValueError, sqlite3.Error) as err:
+            print(f"agent-stats: {root}: {err}", file=sys.stderr)
 
 def grep(d, pattern, rx):
     return sum(1 for f in glob.glob(os.path.join(d, pattern)) if rx.search(open(f, errors="replace").read()))
 
 wf, roles = {}, {}
-for sm in glob.glob(os.path.join(base, repo or "*", "runs", "*", "state.md")):
-    d = os.path.dirname(sm)
-    s = state(d)
+for d, (s, updated) in runs():
     try:
         created = dt.datetime.strptime(s.get("created", ""), "%Y-%m-%dT%H:%M:%S%z")
     except ValueError:
@@ -45,7 +49,7 @@ for sm in glob.glob(os.path.join(base, repo or "*", "runs", "*", "state.md")):
     w["blocks"] += grep(d, "review*-out.md", re.compile(r'"verdict"\s*:\s*"BLOCK"'))
     w["cap"] += grep(d, "worker*-out.md", CAPACITY) > 0
     if st in ("done", "blocked", "failed"):
-        w["mins"].append((os.path.getmtime(sm) - created.timestamp()) / 60)
+        w["mins"].append((updated - created.timestamp()) / 60)
     for k, v in s.items():
         if k.endswith("_secs") and v.isdigit():
             roles.setdefault(k[:-5], []).append(int(v) / 60)
