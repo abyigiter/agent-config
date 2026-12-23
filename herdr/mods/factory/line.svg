@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="464" height="160" viewBox="0 0 232 80" shape-rendering="crispEdges">
+  <defs>
+    <g id="crate">
+      <path fill="#111a21" d="M0 0h25v21H0z"/>
+      <path fill="#af6030" d="M2 2h21v17H2z"/>
+      <path fill="#ed9c4a" d="M2 2h17v17H2z"/>
+      <path fill="#ffcf7a" d="M2 2h21v2H4v15H2z"/>
+      <path fill="#743d25" d="M9 2h4v7l-2-1-2 1zM5 15h6v2H5z"/>
+      <path fill="#ffebbe" d="M13 11h4v5h-4z"/>
+    </g>
+    <g id="joint">
+      <path fill="#111a21" d="M-5-9H5v2h3v3h2v8H8v3H5v2H-5V7h-3V4h-2v-8h2v-3h3z"/>
+      <path fill="#596d77" d="M-4-7h8v2h2v2h2v6H6v2H4v2h-8V5h-2V3h-2v-6h2v-2h2z"/>
+      <path fill="#a1b8b8" d="M-4-7h8v2h-8v2h-2v4h-2v-4h2v-2h2z"/>
+      <path fill="#1c303d" d="M-4-3h8v6h-8z"/>
+      <path fill="#ffb533" d="M-2-2h4v4h-4z"/>
+    </g>
+    <g id="roller">
+      <path fill="#425863" d="M0 2h2V0h5v2h2v4H7v2H2V6H0z"/>
+      <path fill="#98aeb5" d="M0 2h2V0h5v2H2v3H0z"/>
+      <path fill="#101c23" d="M3 3h3v2H3z"/>
+    </g>
+    <g id="belt">
+      <use xlink:href="#roller"/><use xlink:href="#roller" x="13"/><use xlink:href="#roller" x="26"/><use xlink:href="#roller" x="39"/>
+    </g>
+    <path id="windows" d="M0 0h4v4H0zm7 0h4v4H7zm7 0h4v4h-4zm7 0h4v4h-4z"/>
+  </defs>
+
+  <!-- Foundry roofs and stacks -->
+  <path fill="#283943" d="M4 58V45l18-10v10l18-10v10l18-10v18h58V42h32V28l21-11v11l20-11v14h16v5h13v22z"/>
+  <path fill="#394b55" d="M40 39V16h9v20h4V8h9v39h94V35h18V12h9v26h14V7h9v36h21v16H41z"/>
+  <path fill="#1d2d35" d="M0 52h15V42h19v12h7V43l21-12v12l21-12v21h31V39h38V29h20v8h15v10h30V37h11v21H0z"/>
+  <path fill="#718188" d="M39 16h11v3H39zM52 8h11v3H52zm121 4h11v3h-11zm23-5h11v3h-11z"/>
+  <path fill="#d87842" d="M40 21h9v4h-9zm13-8h9v4h-9zm121 4h9v4h-9zm23-5h9v4h-9z"/>
+  <g fill="#54727b">
+    <use xlink:href="#windows" x="45" y="44"/><use xlink:href="#windows" x="45" y="51"/>
+    <use xlink:href="#windows" x="152" y="41"/><use xlink:href="#windows" x="152" y="48"/>
+  </g>
+  <path fill="#e6b254" d="M45 44h4v4h-4zm7 7h4v4h-4zm107-10h4v4h-4zm7 0h4v4h-4zm7 7h4v4h-4z"/>
+
+  <!-- Articulated arm and cable -->
+  <path fill="none" stroke="#0c181d" stroke-width="4" d="M61 48V33h7V23h7V13h8m18-5h14v4h14v5h9v9"/>
+  <path fill="#101920" d="M59 58V47h6v-5l21-33h15l41 12v13l-45-9-16 25v8z"/>
+  <path fill="#bf671a" d="M70 44 90 12l10 8-21 31zM98 11l39 12-2 9-40-10z"/>
+  <path fill="#ffb229" d="m68 43 20-32 9 6-20 31zM98 10l39 12-2 7-39-11z"/>
+  <path fill="#ffdd76" d="m68 43 20-32 2 2-19 31zM98 10l39 12-1 2-39-11z"/>
+  <path fill="#15202a" d="M105 15h4v5h-4zm6 2h3v5h-3zm5 2h3v5h-3zM61 49h25v5h4v5H57v-5h4z"/>
+  <path fill="#6e8185" d="M63 50h21v4H63zM59 55h29v3H59z"/>
+  <use xlink:href="#joint" x="74" y="45"/><use xlink:href="#joint" x="94" y="13"/>
+  <path fill="#0d1b24" d="M131 25h12v18h-4v4h-5v-4h-3z"/>
+  <path fill="#91a7ad" d="M133 32h8v8h-8zM136 41h3v4h-3z"/>
+  <path fill="#ffb637" d="M133 34h8v3h-8z"/>
+  <use xlink:href="#joint" transform="translate(137 26) scale(.8)"/>
+  <path fill="#182b33" d="M117 59v-6h5v-4h29v4h5v6z"/>
+  <path fill="#4a9b98" d="M120 55h32v3h-32zm5-4h23v3h-23z"/>
+  <path fill="#7bfff3" d="M132 47h10v3h-10zm3-3h4v9h-4zm-12-3h4v2h-4zm-6 5h5v1h-5zm28-2h4v2h-4zm5-5h2v3h-2z"/>
+  <path fill="#fffbe1" d="M135 47h4v4h-4zm-7-9h2v3h-2zm14 13h4v2h-4z"/>
+  <use xlink:href="#crate" x="15" y="38"/><use xlink:href="#crate" x="181" y="38"/>
+
+  <!-- Conveyor -->
+  <path fill="#405665" d="M21 71h8v8h-8zm86 0h8v8h-8zm94 0h8v8h-8z"/>
+  <path fill="#101a21" d="M4 62h3v-4h217v4h4v9h-4v3H7v-3H4z"/>
+  <path fill="#83979c" d="M7 59h217v2H7z"/>
+  <path fill="#465b65" d="M7 71h217v2H7z"/>
+  <use xlink:href="#belt" x="7" y="62"/><use xlink:href="#belt" x="59" y="62"/>
+  <use xlink:href="#belt" x="111" y="62"/><use xlink:href="#belt" x="163" y="62"/><use xlink:href="#roller" x="215" y="62"/>
+  <path fill="#ffb433" d="M84 62h5l-5 8h-5zm9 0h5l-5 8h-5zm9 0h5l-5 8h-5zm64 0h5l-5 8h-5zm9 0h5l-5 8h-5z"/>
+</svg>
