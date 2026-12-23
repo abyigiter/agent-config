@@ -14,7 +14,7 @@ cat >"$F/bin/gh" <<'EOF'
 log() { printf '%s\n' "$*" >>"$FAKE/gh.log"; }
 case "$1" in
   api)
-    if [[ "$2" == user ]]; then echo me; exit 0; fi
+    if [[ "$2" == user ]]; then log user; echo me; exit 0; fi
     if [[ "$2" == graphql ]]; then
       if [[ "$*" == *resolveReviewThread* ]]; then
         log "resolve $*"
@@ -49,7 +49,9 @@ case "$1" in
   pr)
     if [[ "$2" == view ]]; then
       log "pr-view"
-      if [[ -f "$FAKE/viewed" ]]; then cat "$FAKE/snap-closed.json"; else : >"$FAKE/viewed"; cat "$FAKE/snap.json"; fi
+      if [[ -f "$FAKE/viewed" ]]; then
+        if [[ -f "$FAKE/merged" ]]; then cat "$FAKE/snap-merged.json"; else cat "$FAKE/snap-closed.json"; fi
+      else : >"$FAKE/viewed"; cat "$FAKE/snap.json"; fi
       exit 0
     fi
     ;;
@@ -60,6 +62,7 @@ EOF
 # Fake pi: writes a valid steward report to stdout and copies the pre-configured replies into the round dir.
 cat >"$F/bin/pi" <<'EOF'
 #!/usr/bin/env bash
+if [[ -n "${REASSIGN_RUN:-}" ]]; then agent-state set "$REASSIGN_RUN" pr=2; fi
 [[ ! -f "$FAKE/replies.json" ]] || cp "$FAKE/replies.json" "${FAKE_REPLIES_PATH:?}"
 cat <<'REPORT'
 report text
@@ -186,6 +189,7 @@ PY
   echo "ok   steward $slow timeout preserves completed task"
 done
 
+AGENT_STATE_DIR="$F/outcomes"
 d="$("$here/bin/agent-state" run implement "headless watcher")"
 "$here/bin/agent-state" set "$d" pr=1
 python3 - "$d" <<'PY'
@@ -202,4 +206,161 @@ for _ in {1..60}; do
   sleep .1
 done
 grep -q '^steward: done' "$d/state.md"
+[[ "$("$here/bin/agent-state" get "$d" pr_outcome)" == closed_unmerged ]]
 echo "ok   headless watcher survives normal task cleanup and observes PR closure"
+
+# Stop targets only the active run and PR; a stale PR or inactive steward fails safely.
+d="$("$here/bin/agent-state" run implement "stop test")"
+"$here/bin/agent-state" set "$d" pr=1 steward=watching steward_cwd="$F/work"
+printf '#!/bin/sh\necho "{}"\n' >"$F/bin/herdr-app"
+chmod +x "$F/bin/herdr-app"
+PATH="$F/bin:$PATH" "$here/bin/factory-board" 0 | python3 -c '
+import json, sys
+assert [r["dir"] for r in json.load(sys.stdin)["runs"]] == [sys.argv[1]]
+' "$d"
+if PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" stop "$d" 2 2>"$F/stop.err"; then exit 1; fi
+grep -q "PR changed" "$F/stop.err"
+PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" stop "$d" 1
+[[ -f "$d/steward/stop" ]]
+: >"$F/gh.log"
+PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" watch "$d" 1 0
+[[ ! -s "$F/gh.log" && "$("$here/bin/agent-state" get "$d" steward)" == stopped ]]
+if PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" stop "$d" 1 2>"$F/stop.err"; then exit 1; fi
+grep -q "no active steward" "$F/stop.err"
+echo "ok   stop targets only the active run and PR, stale requests fail safely"
+
+# Merged and closed-unmerged outcomes are recorded distinctly.
+cat >"$F/snap-merged.json" <<EOF
+{"state":"MERGED","headRefName":"main","headRefOid":"$sha","statusCheckRollup":[],"number":1,"url":"https://github.com/o/r/pull/1"}
+EOF
+touch "$F/merged"
+d="$("$here/bin/agent-state" run implement "merged PR")"
+"$here/bin/agent-state" set "$d" pr=1 steward_cwd="$F/work" status=done
+PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" watch "$d"
+[[ "$("$here/bin/agent-state" get "$d" pr_outcome)" == merged ]]
+"$here/bin/agent-stats" | awk '$1=="implement" {ok = $(NF-2)==1 && $(NF-1)==1} END {exit !ok}'
+"$here/bin/agent-state" set "$d" pr=2
+if "$here/bin/agent-state" set "$d" expected_pr=1 steward=done pr_outcome=merged 2>"$F/stale.err"; then exit 1; fi
+grep -q "PR changed" "$F/stale.err"
+[[ -z "$("$here/bin/agent-state" get "$d" pr_outcome)" ]]
+echo "ok   merged and closed-unmerged outcomes are recorded distinctly"
+
+# Reassignment clears inherited watcher state and stale batches; Stop needs explicit reactivation.
+d="$("$here/bin/agent-state" run implement "reassign PR")"
+"$here/bin/agent-state" set "$d" pr=1 steward=watching steward_post=1
+"$here/bin/agent-state" set "$d" pr=2
+[[ "$("$here/bin/agent-state" get "$d" status)" == running ]]
+[[ -z "$("$here/bin/agent-state" get "$d" steward)" ]]
+[[ -z "$("$here/bin/agent-state" get "$d" steward_post)" ]]
+if PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" stop "$d" 2 2>"$F/stop.err"; then exit 1; fi
+grep -q "no active steward" "$F/stop.err"
+[[ ! -f "$d/steward/stop" ]]
+"$here/bin/agent-state" set "$d" steward=watching
+PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" stop "$d" 2
+[[ -f "$d/steward/stop.1" ]]
+echo "ok   reassignment clears inherited watcher state and Stop needs explicit reactivation"
+
+cat >"$F/bin/hc" <<'EOF'
+#!/usr/bin/env bash
+printf '%s' "${@: -2:1}" >"$FAKE/started-pr"
+printf '%s' "${!#}" >"$FAKE/started-rev"
+echo '{"address":"fake"}'
+EOF
+chmod +x "$F/bin/hc"
+d="$("$here/bin/agent-state" run implement "delayed watcher")"
+"$here/bin/agent-state" set "$d" pr=1 terminal=fake
+PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" start "$d"
+[[ "$(<"$F/started-pr")" == 1 && "$(<"$F/started-rev")" == 1 ]]
+"$here/bin/agent-state" set "$d" pr=2
+: >"$F/gh.log"
+PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" watch "$d" "$(<"$F/started-pr")" "$(<"$F/started-rev")"
+"$here/bin/agent-state" set "$d" pr=1
+PATH="$F/bin:$PATH" FAKE="$F" "$here/bin/pr-steward" watch "$d" 1 "$(<"$F/started-rev")"
+[[ ! -s "$F/gh.log" ]]
+echo "ok   a delayed watcher exits before contacting GitHub for a replacement PR"
+
+mv "$F/viewed" "$F/previous-worker-switch"
+"$here/bin/agent-state" set "$d" pr=1 terminal= steward=watching steward_cwd="$F/work"
+PATH="$F/bin:$here/bin:$PATH" FAKE="$F" REASSIGN_RUN="$d" FAKE_REPLIES_PATH="$d/steward/round-1/replies.json" \
+  PR_STEWARD_POLL=1 "$here/bin/pr-steward" watch "$d"
+[[ "$("$here/bin/agent-state" get "$d" pr)" == 2 ]]
+[[ -z "$("$here/bin/agent-state" get "$d" steward)" ]]
+if grep -Eq '^(post|resolve) ' "$F/gh.log"; then exit 1; fi
+echo "ok   a worker returning after reassignment cannot post or change the new watcher"
+
+cat > "$F/cli/role-agent" <<'EOF'
+#!/bin/sh
+agent-state set "$SWITCH_AT_REVIEW" pr=2
+printf '%s\n' '```json' '{"verdict":"BLOCK"}' '```'
+EOF
+mv "$F/viewed" "$F/previous-review-switch"
+: > "$F/launched"
+d="$("$here/bin/agent-state" run implement "reviewer switch")"
+"$here/bin/agent-state" set "$d" pr=1 steward_cwd="$F/work"
+python3 - "$d" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
+    db.execute("INSERT INTO budgets(dir,max_retries) VALUES(?,0)", (sys.argv[1],))
+PY
+PATH="$F/cli:$F/bin:$here/bin:$PATH" FAKE="$F" SWITCH_AT_REVIEW="$d" FAKE_REPLIES_PATH="$d/steward/round-1/replies.json" \
+  PR_STEWARD_POLL=1 "$F/cli/pr-steward" watch "$d"
+[[ "$("$here/bin/agent-state" get "$d" pr)" == 2 && "$(<"$F/launched")" == worker ]]
+if "$here/bin/agent-state" budget "$d" retry 1 0 2>"$F/stale.err"; then exit 1; fi
+grep -q 'PR changed' "$F/stale.err"
+[[ "$("$here/bin/agent-state" get "$d" status)" == running ]]
+echo "ok   stale review cannot charge a retry, block the run or launch a fix"
+
+cat > "$F/bin/herdr-app" <<'EOF'
+#!/bin/sh
+agent-state set "$SWITCH_AT_PROBE" pr=2
+exit 1
+EOF
+mv "$F/viewed" "$F/previous-herdr-switch"
+: > "$F/launched"
+d="$("$here/bin/agent-state" run implement "delayed Herdr probe")"
+"$here/bin/agent-state" set "$d" pr=1 terminal=fake steward_cwd="$F/work"
+PATH="$F/cli:$F/bin:$here/bin:$PATH" FAKE="$F" SWITCH_AT_PROBE="$d" \
+  PR_STEWARD_POLL=1 "$F/cli/pr-steward" watch "$d"
+[[ "$("$here/bin/agent-state" get "$d" pr)" == 2 && ! -s "$F/launched" ]]
+echo "ok   reassignment during Herdr discovery prevents a fallback worker launch"
+
+mkdir "$F/startup"
+cp "$here/bin/pr-steward" "$F/startup/"
+cat > "$F/startup/agent-state" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == get && "$3" == steward_round ]]; then "$STATE_BIN" set "$2" pr=2; fi
+exec "$STATE_BIN" "$@"
+EOF
+chmod +x "$F/startup/agent-state"
+d="$("$here/bin/agent-state" run implement "late startup switch")"
+"$here/bin/agent-state" set "$d" pr=1 steward_cwd="$F/work"
+: >"$F/gh.log"
+PATH="$F/bin:$PATH" FAKE="$F" STATE_BIN="$here/bin/agent-state" "$F/startup/pr-steward" watch "$d" 1 0
+[[ "$("$here/bin/agent-state" get "$d" pr)" == 2 && ! -s "$F/gh.log" ]]
+echo "ok   reassignment during startup state reads prevents the first GitHub call"
+
+d="$("$here/bin/agent-state" run implement "legacy CI marker")"
+mkdir -p "$d/steward"
+echo "ci:$sha" > "$d/steward/seen"
+echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' > "$F/threads.json"
+for pr in 1 2; do
+  mv "$F/viewed" "$F/before-ci-$pr"
+  cat > "$F/snap.json" <<EOF
+{"state":"OPEN","headRefName":"main","headRefOid":"$sha","number":$pr,"url":"https://github.com/o/r/pull/$pr",
+"statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://x"}]}
+EOF
+  "$here/bin/agent-state" set "$d" pr="$pr" steward_cwd="$F/work" steward_round=1
+  PATH="$F/bin:$PATH" FAKE="$F" PR_STEWARD_POLL=1 PR_STEWARD_ROUNDS=1 "$here/bin/pr-steward" watch "$d"
+  result="$("$here/bin/agent-state" get "$d" steward)"
+  [[ "$pr:$result" == 1:done || "$pr:$result" == 2:blocked ]]
+done
+echo "ok   legacy CI markers skip handled heads only on the original PR"
+echo "stale report" > "$d/steward/report.md"
+printf '#!/bin/sh\necho "{}"\n' > "$F/bin/herdr-app"
+PATH="$F/bin:$PATH" "$here/bin/factory-board" 48 | python3 -c '
+import json, sys
+run = next(r for r in json.load(sys.stdin)["runs"] if r["dir"] == sys.argv[1])
+assert "used 1 rounds" in run["question"], run
+' "$d"
+echo "ok   a delayed report cannot replace the active watcher report"

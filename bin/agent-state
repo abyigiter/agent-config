@@ -250,13 +250,12 @@ case "$cmd" in
   prune) prune "$@" ;;
   get) (( $# == 2 )) || usage; get "$@" ;;
   budget)
-    (( $# == 2 )) && [[ "$2" == (check|worker|retry|review) ]] || usage
+    (( $# == 2 || $# == 4 )) && [[ "$2" == (check|worker|retry|review) ]] || usage
     valid_dir "$1"
-    store "${1:h:h}" budget "$1" "$2" ;;
+    store "${1:h:h}" budget "$@" ;;
   ship)
     (( $# >= 3 )) || usage
     valid_dir "$1"
-    store "${1:h:h}" budget "$1" check >/dev/null || exit $?
     python3 -B "${storage:h}/factory_ship.py" "${1:h:h}" "$@" ;;
   events) (( $# <= 1 )) || usage
     if (( $# )); then valid_dir "$1"; store "${1:h:h}" events "$1"; else store "$(root)" events; fi ;;

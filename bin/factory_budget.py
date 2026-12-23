@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from factory_state import Blocked, budget_main, connect, read_run
+from factory_state import Blocked, budget_main, check_directory, connect, pr_lock, read_run
 
 
 def stop_group(proc):
@@ -54,9 +54,20 @@ def supervise(cmd, deadline, active=None):
 
 
 def main(root, directory, mode, *cmd):
+    expected = revision = None
+    if mode == "--steward":
+        expected, revision, mode, *cmd = cmd
+        if mode == "--hc":
+            # Discovery and waits happen outside the lock. Only serialize the actual handoff.
+            check_directory(root, directory)
+            with pr_lock(directory):
+                budget_main(root, directory, "check", expected, revision)
+                return subprocess.call(["hc", *cmd])
+    if mode not in ("--", "--task", "--helper") or not cmd:
+        raise ValueError("invalid launch mode or missing command")
     lock = Path(directory) / ".helpers.lock"
     helper = mode == "--helper"
-    deadline = budget_main(root, directory, "check" if helper else "start")
+    deadline = budget_main(root, directory, "check" if helper else "start", expected, revision)
     if deadline is None:
         if helper:
             raise Blocked("missing task deadline")
@@ -75,16 +86,16 @@ def main(root, directory, mode, *cmd):
         # Each detached role holds a shared lock until its process group stops.
         with lock.open("a") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
-            budget_main(root, directory, "expire")
+            budget_main(root, directory, "expire", expected, revision)
         return 4
     return rc
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 5 or sys.argv[3] not in ("--", "--task", "--helper"):
+    if len(sys.argv) < 5:
         sys.exit("usage: factory_budget.py <root> <run-dir> --|--task|--helper <command...>")
     try:
         sys.exit(main(Path(sys.argv[1]), sys.argv[2], *sys.argv[3:]))
-    except Blocked as err:
+    except (Blocked, ValueError) as err:
         print(f"agent-budget: {err}", file=sys.stderr)
         sys.exit(4)

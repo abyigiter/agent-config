@@ -40,10 +40,15 @@ for d, (s, updated) in runs():
         continue
     if created < since:
         continue
-    w = wf.setdefault(s.get("workflow", "?"), {"runs": 0, "status": {}, "esc": 0, "replan": 0, "blocks": 0, "cap": 0, "mins": []})
+    w = wf.setdefault(s.get("workflow", "?"), {"runs": 0, "status": {}, "esc": 0, "replan": 0, "blocks": 0, "cap": 0, "mins": [], "merged": 0, "closed": 0})
     w["runs"] += 1
     st = s.get("status", "?")
     w["status"][st] = w["status"].get(st, 0) + 1
+    outcome = s.get("pr_outcome", "")
+    if outcome == "merged":
+        w["merged"] += 1
+    elif outcome == "closed_unmerged":
+        w["closed"] += 1
     w["esc"] += int(s.get("tier", "1") or 1) > 1
     w["replan"] += s.get("replan", "0") not in ("", "0")
     w["blocks"] += grep(d, "review*-out.md", re.compile(r'"verdict"\s*:\s*"BLOCK"'))
@@ -59,11 +64,11 @@ if not wf:
 pct = lambda a, b: f"{100 * a // b}%" if b else "-"
 med = lambda xs: f"{statistics.median(xs):.0f}" if xs else "-"
 print(f"Last {days} days{' in ' + repo if repo else ''}")
-print(f"{'workflow':<16}{'runs':>5}{'done':>6}{'blocked':>8}{'failed':>7}{'escal':>7}{'replan':>7}{'BLOCK/run':>10}{'429':>5}{'min':>5}")
+print(f"{'workflow':<16}{'runs':>5}{'done':>6}{'blocked':>8}{'failed':>7}{'escal':>7}{'replan':>7}{'BLOCK/run':>10}{'429':>5}{'merged':>7}{'closed':>7}{'min':>5}")
 for name, w in sorted(wf.items(), key=lambda x: -x[1]["runs"]):
     n, c = w["runs"], w["status"]
     print(f"{name:<16}{n:>5}{pct(c.get('done', 0), n):>6}{pct(c.get('blocked', 0), n):>8}{pct(c.get('failed', 0), n):>7}"
-          f"{pct(w['esc'], n):>7}{pct(w['replan'], n):>7}{w['blocks'] / n:>10.1f}{w['cap']:>5}{med(w['mins']):>5}")
+          f"{pct(w['esc'], n):>7}{pct(w['replan'], n):>7}{w['blocks'] / n:>10.1f}{w['cap']:>5}{w['merged']:>7}{w['closed']:>7}{med(w['mins']):>5}")
 print("\nrole minutes (median, runs)")
 for r, xs in sorted(roles.items(), key=lambda x: -len(x[1]))[:12]:
     print(f"  {r:<20}{med(xs):>5}{len(xs):>6}")

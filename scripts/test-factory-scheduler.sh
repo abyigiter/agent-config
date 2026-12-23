@@ -230,4 +230,45 @@ print(json.dumps({"terminal":"fake-child"}))
     assert "global" in admit((repo, add(repo, "extra", "--provider", "unknown")))
     assert not (base/"legacy/factory.sqlite3").exists()
     print("ok   unmigrated jobs count toward the cap without importing their repository")
+
+    # Pause is per-repo and survives across processes; resume launches nothing.
+    (base/"factory.json").write_text(json.dumps({"global": 1000, "per_repo": 1000}))
+    fresh = home / "empty"
+    fresh.mkdir()
+    run(fresh, "git", "init", "-q", "-b", "main")
+    run(fresh, "agent-queue", "pause")
+    queues = json.loads(run(fresh, "factory-board"))["queues"]
+    assert any(q["paused"] and q["dir"] == str(fresh) for q in queues)
+    run(fresh, "agent-queue", "resume", fresh.name)
+    repo_a, repo_b = repos[0], repos[1]
+    run(repo_a, "agent-queue", "pause")
+    paused = add(repo_a, "paused", "--provider", "unknown")
+    assert admit((repo_a, paused)) == "DEFER queue paused"
+    other = add(repo_b, "other", "--provider", "unknown")
+    assert not admit((repo_b, other)).startswith("DEFER")
+    run(repo_a, "agent-queue", "resume")
+    assert not admit((repo_a, paused)).startswith("DEFER")
+    print("ok   pause is per-repo, survives processes and resume launches nothing")
+
+    # The board reports pause, wait reasons and remaining budgets without mutating state.
+    repo = repos[0]
+    running_item = add(repo, "board-run", "--provider", "unknown", "--max-seconds", "60", "--max-reviews", "2")
+    token = admit((repo, running_item)).splitlines()[0]
+    env["FACTORY_CLAIM"] = f"{running_item}:{token}"
+    directory = Path(run(repo, "agent-state", "run", "do", "board-run"))
+    env.pop("FACTORY_CLAIM")
+    run(repo, "agent-queue", "pause")
+    item = add(repo, "board-wait", "--provider", "unknown", "--max-seconds", "120")
+    run(repo, "agent-state", "budget", directory, "review")
+    out = json.loads(run(repo, "factory-board"))
+    q = next(q for q in out["queues"] if q["repo"] == repo.name)
+    assert q["paused"] is True
+    wait = next(p for p in q["pending_items"] if p["id"] == item)
+    assert wait["reason"] == "queue paused"
+    assert wait["budget"] == {"seconds":120,"started":False}
+    r = next(r for r in out["runs"] if r["dir"] == str(directory))
+    assert r["budget"]["seconds"] == 60 and r["budget"]["started"] is False
+    assert r["budget"]["reviews"] == 1
+    assert not (base/"legacy/factory.sqlite3").exists()
+    print("ok   board reports pause, wait reasons and remaining budgets read-only")
 PY

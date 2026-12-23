@@ -185,3 +185,47 @@ queue finish "$id" "${next%%$'\n'*}" 1
 [[ "$(agent-state get "$bound" status)" == failed ]]
 grep -qx 'status: failed' "$bound/state.md"
 echo "ok   worker failure closes the bound run even without a final report"
+
+# Pause defers new claims in this repo; resume clears it without launching anything.
+agent-queue pause
+paused="$(agent-queue add "paused work")"
+[[ "$(queue admit "$paused")" == "DEFER queue paused" ]]
+agent-queue resume
+[[ "$(queue admit "$paused")" != DEFER* ]]
+echo "ok   pause defers claims and resume clears it without launching"
+
+# drop-pending takes the board's revision; stale repo, task, revision and claimed items fail safely.
+pending_job_revision() { factory-board | python3 -c 'import json,sys
+b=json.load(sys.stdin)
+print(next(p["revision"] for q in b["queues"] for p in q.get("pending_items",[]) if p["id"]==sys.argv[1]))' "$1"; }
+
+dp="$(agent-queue add "drop me")"
+if agent-queue drop-pending "$dp" "wrong" "drop me" "$(pending_job_revision "$dp")" 2>"$T/error"; then exit 1; fi
+grep -q "expected repository" "$T/error"
+if agent-queue drop-pending "$dp" "repo" "stale task" "$(pending_job_revision "$dp")" 2>"$T/error"; then exit 1; fi
+grep -q "changed" "$T/error"
+if agent-queue drop-pending "$dp" "repo" "drop me" "stale" 2>"$T/error"; then exit 1; fi
+grep -q "changed" "$T/error"
+agent-queue drop-pending "$dp" "repo" "drop me" "$(pending_job_revision "$dp")"
+[[ "$(agent-queue list)" != *"drop me"* ]]
+rp="$(agent-queue add "running keep")"
+queue claim "$rp" >/dev/null
+if agent-queue drop-pending "$rp" "repo" "running keep" "0" 2>"$T/error"; then exit 1; fi
+grep -q "is running, not pending" "$T/error"
+echo "ok   drop-pending refuses stale repo, task, revision and claimed items"
+
+# Dropping an answered pending job retires its bound run; revision changes across claim and answer.
+aj="$(agent-queue add "answered drop")"
+stale="$(pending_job_revision "$aj")"
+claim="$(queue claim "$aj")"
+bound="$(FACTORY_CLAIM="$aj:${claim%%$'\n'*}" agent-state run "do" "answered drop")"
+queue finish "$aj" "${claim%%$'\n'*}" 4
+agent-queue answer "$aj" "yes"
+[[ "$(pending_job_revision "$aj")" != "$stale" ]]
+if agent-queue drop-pending "$aj" "repo" "answered drop" "$stale" 2>"$T/error"; then exit 1; fi
+grep -q "changed" "$T/error"
+agent-queue drop-pending "$aj" "repo" "answered drop" "$(pending_job_revision "$aj")"
+[[ "$(agent-queue list)" != *"answered drop"* ]]
+[[ "$(agent-state get "$bound" status)" == abandoned ]]
+grep -qx 'status: abandoned' "$bound/state.md"
+echo "ok   drop-pending retires the answered run and refuses a stale revision after claim"

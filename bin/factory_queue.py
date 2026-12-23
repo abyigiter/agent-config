@@ -11,8 +11,8 @@ import subprocess
 import sys
 import time
 
-from factory_state import (STATES, atomic_file, check_directory, connect, event, project, read_run,
-                           snapshot, update_run)
+from factory_state import (STATES, atomic_file, check_directory, connect, event, is_paused,
+                           pending_revision, project, read_run, snapshot, update_run)
 
 TTL = 60
 
@@ -27,10 +27,10 @@ def move(db, item, state, rc=None, reason=""):
 PROVIDER_DEFAULT = "claude"
 
 
-def shared_limits(root):
+def shared_limits(base):
     limits = {"global": 4, "per_repo": 2}
     try:
-        data = json.loads((root.parent / "factory.json").read_text())
+        data = json.loads((base / "factory.json").read_text())
     except FileNotFoundError:
         return limits
     if not isinstance(data, dict):
@@ -145,6 +145,25 @@ def quota_exhausted(provider):
     return provider == "claude" and claude_cache_exhausted()
 
 
+def defer_reason(limits, running, global_running, paused, meta, provider):
+    """Read-only: why a pending item cannot be admitted, or None when eligible."""
+    if paused:
+        return "queue paused"
+    if global_running >= limits["global"]:
+        return "global limit reached"
+    if len(running) >= limits["per_repo"]:
+        return "repository limit reached"
+    if meta and meta.get("paths"):
+        declared = json.loads(meta["paths"])
+        for job in running:
+            if job.get("paths") and any(paths_conflict(mine, other)
+                                          for mine in declared for other in json.loads(job["paths"])):
+                return "conflicting files: " + job["id"]
+    if quota_exhausted(provider):
+        return "provider quota exhausted"
+    return None
+
+
 def claim_item(db, root, item):
     row = db.execute("SELECT * FROM jobs WHERE id=?", (item,)).fetchone()
     if not row or row["state"] != "pending":
@@ -163,7 +182,7 @@ def claim_item(db, root, item):
 
 def admit(root, item):
     db = connect(root)
-    limits = shared_limits(root)
+    limits = shared_limits(root.parent)
     # All dispatchers take the same lock through COMMIT. Sibling databases may still be v1.
     with (root.parent / ".factory-admission.lock").open("a") as lock, db:
         fcntl.lockf(lock, fcntl.LOCK_EX)
@@ -187,21 +206,14 @@ def admit(root, item):
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM jobs WHERE id=? AND state='pending'", (item,)).fetchone():
             return ""
-        running = db.execute("""SELECT id,paths FROM jobs LEFT JOIN job_meta ON item=id
-                                WHERE state='running'""").fetchall()
-        if total + len(running) >= limits["global"]:
-            return "DEFER global limit reached"
-        if len(running) >= limits["per_repo"]:
-            return "DEFER repository limit reached"
+        running = [dict(row) for row in db.execute("""SELECT id,paths FROM jobs LEFT JOIN job_meta ON item=id
+                                                      WHERE state='running'""").fetchall()]
         meta = db.execute("SELECT * FROM job_meta WHERE item=?", (item,)).fetchone()
-        if meta:
-            declared = json.loads(meta["paths"])
-            for job in running:
-                if job["paths"] and any(paths_conflict(mine, other)
-                                          for mine in declared for other in json.loads(job["paths"])):
-                    return "DEFER conflicting files: " + job["id"]
-        if quota_exhausted(meta["provider"] if meta else PROVIDER_DEFAULT):
-            return "DEFER provider quota exhausted"
+        meta = dict(meta) if meta else None
+        reason = defer_reason(limits, running, total + len(running), is_paused(db), meta,
+                              meta["provider"] if meta else PROVIDER_DEFAULT)
+        if reason:
+            return "DEFER " + reason
         return claim_item(db, root, item) or ""
 
 
@@ -344,6 +356,10 @@ def main(root, cmd, *args):
         if result:
             print(result)
         return
+    if cmd in ("pause", "resume", "drop-pending") and args:
+        expected = args[1] if cmd == "drop-pending" else args[0]
+        if root.name != expected:
+            raise ValueError(f"expected repository {expected}, not {root.name}")
     db = connect(root)
     if cmd == "recover":
         db.execute("UPDATE checkout SET path=?", (args[0],))
@@ -351,6 +367,38 @@ def main(root, cmd, *args):
     if cmd == "pending":
         for item, in db.execute("SELECT id FROM jobs WHERE state='pending' ORDER BY id"):
             print(item)
+        return
+    if cmd in ("pause", "resume"):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if len(args) == 2:
+                db.execute("UPDATE checkout SET path=? WHERE COALESCE(path, '')=''", (args[1],))
+            paused = is_paused(db)
+            if cmd == "pause" and not paused:
+                event(db, "queue.paused")
+            elif cmd == "resume" and paused:
+                event(db, "queue.resumed")
+        return
+    if cmd == "drop-pending":
+        item, _, task, revision = args
+        directory = ""
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT task,state,run FROM jobs WHERE id=?", (item,)).fetchone()
+            if not row:
+                raise ValueError(f"no item {item}")
+            if row["state"] != "pending":
+                raise ValueError(f"item {item} is {row['state']}, not pending")
+            if row["task"] != task or pending_revision(db, item) != revision:
+                raise ValueError(f"item {item} changed, refresh the board")
+            directory = row["run"]
+            if directory and read_run(db, directory)[0].get("status") == "running":
+                # An answered job owns a run that answer set back to running; retire it.
+                update_run(db, directory, {"status": "abandoned"})
+            db.execute("DELETE FROM jobs WHERE id=? AND state='pending'", (item,))
+            event(db, "queue.dropped", directory, item)
+        if directory and Path(directory).is_dir():
+            project(db, root, directory)
         return
     with db:
         db.execute("BEGIN IMMEDIATE")

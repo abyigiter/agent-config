@@ -10,6 +10,9 @@ mkdir "$F/bin"
 cat >"$F/bin/hc" <<'EOF'
 #!/usr/bin/env bash
 cmd="$1"; shift; d="$FAKE/t/${1:-}"
+if [[ "$cmd" == "${SWITCH_AT:-}" ]]; then
+  "$STATE_BIN" set "$STEWARD_RUN" pr=102
+fi
 case "$cmd" in
   get) st=null; [[ -f "$d/status" ]] && st="{\"state\":\"$(<"$d/status")\"}"
        par=null; [[ -f "$d/parent" ]] && par="\"$(<"$d/parent")\""
@@ -164,6 +167,22 @@ check "term reuses a live terminal with that name" '[[ $rc == 0 && $(<"$F/stdout
 reset
 unset AGENT_STATE_RUN
 export AGENT_STATE_DIR="$F/state"
+steward_run="$(cd "$F" && "$here/bin/agent-state" run implement steward)"
+round="$steward_run/steward/round-1"
+mkdir -p "$round"
+echo 'Fix PR 101' >"$round/task.md"
+"$here/bin/agent-state" set "$steward_run" pr=101 steward_rev=7
+steward=(--expected-pr 101 7 steward "$round/task.md" "$F/out.md" -- true)
+hca "${steward[@]}"
+check "the matching watcher can start a helper" '[[ $rc == 0 && $(count "^run ") == 1 ]]'
+STATE_BIN="$here/bin/agent-state" STEWARD_RUN="$steward_run" SWITCH_AT=wait hca "${steward[@]}"
+check "reassignment during helper wait prevents sending the stale prompt" '[[ $rc != 0 && $(count "^send ") == 0 ]] && grep -q "PR changed" "$F/stderr"'
+reset
+"$here/bin/agent-state" set "$steward_run" pr=101
+steward[2]="$("$here/bin/agent-state" get "$steward_run" steward_rev)"
+STATE_BIN="$here/bin/agent-state" STEWARD_RUN="$steward_run" SWITCH_AT=ls hca "${steward[@]}"
+check "reassignment during discovery prevents a new helper" '[[ $rc != 0 && $(count "^run ") == 0 ]] && grep -q "PR changed" "$F/stderr"'
+
 d="$(cd "$F" && "$here/bin/agent-state" run implement task)"
 python3 - "$d" <<'PY'
 from pathlib import Path

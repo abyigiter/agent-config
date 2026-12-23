@@ -9,6 +9,9 @@
 #   agent-queue run [-j N]                 local limit 2, plus {"global":4,"per_repo":2} in <state base>/factory.json
 #   agent-queue answer <id> "<answer>"     write the answer into the blocked run and queue it again with resume
 #   agent-queue drop <id>                  remove a pending, blocked or failed item
+#   agent-queue pause                      stop admitting new work in this repo (running jobs finish)
+#   agent-queue resume                     allow new work again (launches nothing)
+#   agent-queue drop-pending <id> <repo> <task> <revision>   remove the pending job shown on the board
 set -euo pipefail
 usage() { sed -n '/^#   agent-queue/s/^#   //p' "$0" >&2; exit 2; }
 die() { print -u2 "agent-queue: $*"; exit 1; }
@@ -133,5 +136,7 @@ case "$cmd" in
   run) run "$@" ;;
   answer) (( $# == 2 )) || usage; queue answer "$@" ;;
   drop) (( $# == 1 )) || usage; queue drop "$@" ;;
+  pause|resume) (( $# <= 1 )) || usage; queue "$cmd" "${1:-${root:t}}" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" ;;
+  drop-pending) (( $# == 4 )) || usage; queue drop-pending "$@" ;;
   *) usage ;;
 esac
