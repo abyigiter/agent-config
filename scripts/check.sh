@@ -40,11 +40,15 @@ echo "== agent-queue"
 ./scripts/test-agent-queue.sh || fail=1
 
 echo "== factory scheduler and shipping"
+node scripts/test-factory-board.mjs || fail=1
 ./scripts/test-factory-scheduler.sh || fail=1
 ./scripts/test-factory-ship.sh || fail=1
 
 echo "== pr-steward"
 ./scripts/test-pr-steward.sh || fail=1
+
+echo "== role-agent"
+python3 -B scripts/test-role-agent.py || fail=1
 
 echo "== role-result"
 ./scripts/test-role-result.sh || fail=1

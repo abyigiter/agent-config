@@ -346,6 +346,10 @@ Commands and rules: [`.claude/workflow-panes.md`](.claude/workflow-panes.md). Ro
 
 Outside Herdr, Claude Code runs the planner and reviewer as `role-agent ... -p` and the rest as `pi -p`; Pi runs every role as `pi -p`, one at a time. Called directly as Claude Code subagents (e.g. "use scout to ..."), `scout` is Haiku 5.5, `worker` and `reviewer` are Sonnet 5.6 and `planner` is Opus 5.6.
 
+`role-agent planner --explain -p` previews one-shot routing offline. Omit `-p` for interactive routing. The preview shows local quota skips and marks live checks as pending. Two consecutive capacity or availability failures within five minutes move that backend to the end of the role's default chain for five minutes. It remains a fallback. `ROLE_AGENT_BACKEND` preserves the specified order and a single backend still forces selection.
+
+`~/.agents/repos/.role-agent` (under `AGENT_STATE_DIR` when set) holds the last 64 outcomes at most. Each entry contains a timestamp, role, backend and outcome code. Forced runs, custom models and interactive sessions that replace the launcher leave no history.
+
 After `./install.sh`, run `/reload` in Pi (or start a new session).
 
 ## Commands
@@ -383,6 +387,8 @@ Same names and arguments on both platforms.
 - `agent-queue answer <id> "<answer>"`: write the answer to the run (`answer.md`) and queue it again with `resume`.
 
 **Scorecard.** Open Factory → Stats for the last seven days or a run → Metrics. `agent-stats [days] [--repo <key>]` groups outcomes and first recorded reviews by workflow. `agent-stats --run <dir>` shows one run. Add `--json` for structured output. Execution counts running intervals, excluding blocked time and PR monitoring. Imported runs without event history have unknown timing.
+
+**Workflow hints.** Run `agent-stats --repo "$(agent-state key)" --hints implement` for up to three suggestions from the last seven days. Each pattern needs at least two distinct runs and 50% of runs with evidence for that signal. Only done, failed or blocked runs with creation history count. `--json` includes sample counts even below threshold. Capacity uses recorded fallback roles among measured attempts. Report text never contributes to hints. Hints are local and advisory.
 
 **Load spend** (CLI `--spend`) reads CodeBurn totals and local Claude and Pi session logs on demand. Only sessions linked to one run and helper role count. Main sessions, ambiguous matches and other providers are excluded. The result is partial and cannot enforce a dollar budget.
 
