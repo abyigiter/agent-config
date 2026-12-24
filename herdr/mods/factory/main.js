@@ -1,14 +1,16 @@
 // The board shows the last 48 hours plus active PR watchers. The CLI owns all mutations.
 
 import { View, div, image } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, TextView } from "gpui-base";
 import { exec, run, theme, checking, window, props, openOverlay, closeOverlay, shared, setShared } from "herdr";
 
+const palette = () => /** @type {Record<string, import("gpui-kit").Color>} */ (theme());
 const EVERY = 15 * 1000;
 const STORE = "factory.board";
 const MONO = "Geist Mono";
 const twoDigits = (n) => String(n).padStart(2, "0");
-const tint = (ink) => ink.slice(0, 7) + "19";
+/** @returns {import("gpui-kit").Color} */
+const tint = (ink) => `#${ink.slice(1, 7)}19`;
 const AMBER = "#ffbb46";
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const LABEL = { attention: "Attention", running: "Running", queue: "Queue", watch: "PR watch", finished: "Finished" };
@@ -37,7 +39,7 @@ const stationColor = (key, t) => ({ attention: t.blocked, running: t.working, qu
 const color = (r, station, t) => station === "finished" && (r.status !== "done" || r.pr_outcome === "closed_unmerged")
   ? t.muted : stationColor(station, t);
 const prNum = (r) => String(r.pr || "").match(/(?:^|\/)(\d+)\/?(?:[?#].*)?$/)?.[1];
-const facts = (r) => [r.repo, r.step && `step ${r.step}`, r.tier && r.tier !== "1" && `tier ${r.tier}`,
+const facts = (r) => [r.step && `Step ${r.step}`, r.tier && r.tier !== "1" && `tier ${r.tier}`,
   r.round && `round ${r.round}`, r.replan && r.replan !== "0" && "replanned",
   r.steward && !watching(r) && r.steward !== "blocked" && `steward ${r.steward}`].filter(Boolean).join(" · ");
 const budgetFacts = (r) => {
@@ -66,10 +68,15 @@ export default class Factory extends View {
     this.busy = Object.create(null);
     if (this.dialog) {
       this.r = p.start;
+      this.section = p.section ?? "Report";
+      this.review = "";
       this.err = "";
       this.answer = TextareaState.new({ placeholder: "Your answer to the question", rows: 4 });
       this.handle = cx.focus_handle();
-      if (!checking()) cx.timer.every(EVERY, (cx) => this.refresh(cx));
+      if (!checking()) {
+        this.refresh(cx);
+        cx.timer.every(EVERY, (cx) => this.refresh(cx));
+      }
       return;
     }
     this.loading = false;
@@ -89,15 +96,16 @@ export default class Factory extends View {
     this.loading = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("factory-board", ["48"], { timeout: 30000 });
+        const args = this.dialog ? ["--run", this.r.dir, this.review] : ["48"];
+        const r = await exec("factory-board", args, { timeout: 30000 });
         if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `factory-board exited ${r.code}`);
         const data = JSON.parse(r.stdout);
         if (this.dialog) {
           const current = data.runs.find((row) => row.dir === this.r.dir);
           if (!current || (this.r.pr && current.pr !== this.r.pr)) throw new Error("Run changed. Reopen it from the board.");
+          if (!this.r.detail && !current.detail?.report && current.detail?.reviews.length && this.section === "Report") this.section = "Reviews";
           this.r = current;
-        }
-        setShared(STORE, { ...data, at: Date.now() });
+        } else setShared(STORE, { ...data, at: Date.now() });
         this.err = "";
       } catch (e) {
         this.err = String(e?.message ?? e);
@@ -146,7 +154,7 @@ export default class Factory extends View {
     return h_flex().id(`fb-${r.dir}`).gap(9).px(8).py(6).rounded(5).items_center().cursor_pointer()
       .when(needsAction, (el) => el.bg(tint(ink)).border_l(2).border_color(ink))
       .hover((x) => x.bg(t.hover))
-      .on_click(() => openOverlay({ mod: "factory", kind: "dialog", width: 520, modal: true, props: { start: r } }))
+      .on_click(() => openOverlay({ mod: "factory", kind: "dialog", width: 744, height: 0.81, modal: true, props: { start: r } }))
       .child(div().size(19).flex_none().flex().items_center().justify_center().rounded(4)
         .bg(tint(ink)).text_color(ink).text_size(12).font_semibold()
         .when(station === "running", (el) => el.frames(SPIN, 90))
@@ -162,8 +170,8 @@ export default class Factory extends View {
   }
 
   renderPanel() {
-    const t = theme();
-    const data = shared(STORE);
+    const t = palette();
+    const data = /** @type {{runs: {repo: string, queue?: {id: string}}[], queues: {pending_items: unknown[]}[], at: number}} */ (shared(STORE));
     const runs = data?.runs ?? [];
     const queues = data?.queues ?? [];
     const icon = (id, text, action) => div().id(id).px(7).h(23).flex_none().flex().items_center().justify_center()
@@ -198,7 +206,7 @@ export default class Factory extends View {
       return h_flex().gap(6).px(4).py(3).items_center().text_size(10)
         .child(boundRun
           ? desc.id(`fb-${boundRun.dir}`).cursor_pointer().hover((x) => x.bg(t.hover))
-            .on_click(() => openOverlay({ mod: "factory", kind: "dialog", width: 520, modal: true, props: { start: boundRun } }))
+            .on_click(() => openOverlay({ mod: "factory", kind: "dialog", width: 744, height: 0.81, modal: true, props: { start: boundRun } }))
           : desc)
         .when(!!boundRun?.panes, (el) => el.child(jump(boundRun, t)))
         .when(confirming, (el) => el.child(icon(`fq-cancel-${key}`, "Cancel", (_e, cx) => ask(null, cx))))
@@ -282,7 +290,7 @@ export default class Factory extends View {
   }
 
   renderDialog(cx) {
-    const t = theme();
+    const t = palette();
     const r = this.r;
     const btn = (id, text, primary, action) => h_flex().id(id).h(34).px(16).items_center().rounded(9).border_1()
       .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
@@ -292,38 +300,102 @@ export default class Factory extends View {
     const ink = color(r, station, t);
     const canAnswer = r.status === "blocked" && r.queue?.state === "blocked" && !!r.queue.dir && !r.budget_block;
     const canCheck = ["missing", "unknown"].includes(r.watcher_health);
-    return v_flex().id("fb-dialog").track_focus(this.handle)
-      .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); } })
-      .w_full().p(20).gap(14).bg(t.popover).text_color(t.foreground).border_t(3).border_color(ink)
-      .child(h_flex().items_center().gap(8)
-        .child(div().font_family(MONO).text_size(10).font_semibold().text_color(ink).child(word.toUpperCase()))
-        .child(div().flex_1().truncate().text_size(11).text_color(t.muted).child(`${r.workflow} · ${ago(r.touched)} ago`))
-        .child(div().text_size(10).text_color(t.muted).child("Esc")))
-      .child(v_flex().gap(6)
-        .child(div().text_size(15).font_semibold().child(r.task || "(no task)"))
-        .child(div().text_size(10.5).text_color(t.muted).child(`${facts(r)} · run ${r.status}`)))
-      .when(!!budgetFacts(r) || !!r.budget_block, (el) => el.child(v_flex().gap(2)
+    const d = r.detail;
+    const reviews = d?.reviews ?? [];
+    const checks = d?.checks ?? [];
+    const passed = checks.filter((item) => !item.exit).length;
+    const tab = (key, count) => h_flex().id("fb-tab-" + key).items_center().gap(6).h(36).px(10)
+      .cursor_pointer().text_size(11.5).font_medium().text_color(this.section === key ? t.foreground : t.muted)
+      .border_b(2).border_color(this.section === key ? ink : t.popover).hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { this.section = key; cx.notify(); }).child(key)
+      .when(count != null, (el) => el.child(div().font_family(MONO).text_size(10).text_color(t.dim).child(String(count))));
+    const md = (id, text) => TextView.markdown(id, text).selectable().raw_html(false).scrollable(false)
+      .on_link_click((url) => { if (/^https?:\/\//i.test(url)) exec("open", [url]); });
+    const note = (text) => div().text_size(11.5).text_color(t.muted).child(text);
+    const entry = (key, value) => h_flex().gap(12).py(6).border_b(1).border_color(t.border)
+      .child(div().w(102).text_size(11).text_color(t.muted).child(key))
+      .child(div().flex_1().min_w(0).text_size(11).font_family(MONO).child(String(value)));
+    const body = v_flex().w_full().gap(12).px(22).py(16);
+    if (!d) body.child(note(this.err ? "Run details unavailable." : "Loading run details…"));
+    else if (this.section === "Report") {
+      if (d.report) body.child(md("fb-report", d.report));
+      else body.child(note(r.status === "running" ? "Work in progress. The closing report will appear here." : "No closing report was saved."));
+      if (reviews.length) body.child(btn("fb-findings", "Read reviewer findings →", false, (_e, cx) => { this.section = "Reviews"; cx.notify(); }));
+    } else if (this.section === "Reviews") {
+      const active = reviews.find((item) => item.name === this.review) ?? reviews[0];
+      if (!active) body.child(note("No reviewer reports saved for this run."));
+      else {
+        body.child(h_flex().gap(5).flex_wrap().children(reviews.map((item) =>
+          div().id("fb-review-" + item.name).px(9).py(5).rounded(6).cursor_pointer()
+            .text_size(10.5).bg(active === item ? tint(ink) : t.raised).text_color(active === item ? ink : t.muted)
+            .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.review = item.name; this.refresh(cx); cx.notify(); })
+            .child(item.name.replace(/-out\.md$/, "").replaceAll("-", " ")))));
+        body.child(h_flex().items_center().gap(9)
+          .when(!!active.verdict, (el) => el.child(div().text_size(11).font_semibold()
+            .text_color(["BLOCK", "blocked", "error"].includes(active.verdict) ? t.blocked : ink).child(String(active.verdict))))
+          .child(note("Saved " + ago(active.at) + " ago")));
+        if (active.blocker) body.child(note(String(active.blocker)));
+        if (active.body) body.child(md("fb-review-body-" + active.name, active.body));
+        else body.child(note(active.body == null ? "Loading findings…" : "No written findings."));
+      }
+    } else if (this.section === "Checks") {
+      if (d.partial_checks) body.child(note("Large log. Only the first 2 MB of recorded checks are shown."));
+      body.child(note(checks.length ? passed + " passed · " + (checks.length - passed) + " failed across all attempts, newest first" : "No recorded check commands."));
+      body.child(v_flex().children([...checks].reverse().map((check) =>
+        h_flex().gap(10).py(7).border_b(1).border_color(t.border).font_family(MONO).text_size(10.5)
+          .child(div().w(62).text_color(check.exit ? t.blocked : "#60bd91").child(check.exit ? "EXIT " + check.exit : "PASS"))
+          .child(div().flex_1().min_w(0).child(check.command)))));
+    } else {
+      const fields = [["Started", d.created], ["Branch", d.branch], ["Worktree", r.worktree], ["Lane", d.lane],
+        ["Review level", d.reviewer], ["Steward", d.steward || r.steward], ["Budget", budgetFacts(r)]];
+      body.child(v_flex().children(fields.filter(([, val]) => val).map(([key, val]) => entry(key, val))));
+      const roles = Object.entries(d.timing);
+      if (roles.length) {
+        body.child(note("TIME BY ROLE"));
+        body.child(v_flex().children(roles.map(([role, secs]) => entry(role.replaceAll("_", " "), Math.floor(secs / 60) + "m " + secs % 60 + "s"))));
+      }
+      if (d.decisions) body.child(note("DECISIONS")).child(md("fb-decisions", d.decisions));
+    }
+    const controls = v_flex().gap(8).max_h(180).overflow_y_scrollbar()
+      .when(!!r.budget_block, (el) => el.child(v_flex().gap(2)
         .when(!!budgetFacts(r), (x) => x.child(div().text_size(10).text_color(t.dim).child(budgetFacts(r))))
         .when(!!r.budget_block, (x) => x.child(div().text_size(10).text_color(t.blocked).child(`Budget blocked: ${r.budget_block}`)))))
-      .when(!!r.question, (el) => el.child(v_flex().gap(6)
+      .when(!!r.question && (!d?.report || r.steward === "blocked"), (el) => el.child(v_flex().gap(6)
         .child(div().text_size(10).text_color(t.dim).child(canAnswer ? "Question" : "Blocker"))
         .child(div().p(10).rounded(9).bg(t.background).text_size(11).child(r.question))))
       .when(canAnswer, (el) => el.child(Textarea.new(this.answer).p(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(11.3)))
-      .when(r.status === "blocked" && !canAnswer && !r.budget_block, (el) => el.child(div().text_size(10).text_color(t.dim).child("Not a queue run: answer it in its agent tab.")))
+      .when(r.status === "blocked" && !canAnswer && !r.budget_block, (el) => el.child(note("Answer in the agent tab.")))
       .when(canCheck, (el) => el.child(div().text_size(11).text_color(t.muted).child("Check GitHub for a merge or closure. Checking leaves open PRs unchanged.")))
       .when(r.watcher_health === "overdue", (el) => el.child(div().text_size(11).text_color(t.muted).child("The watcher is running but has missed several GitHub checks. See steward/log in the run folder.")))
-      .when(!!this.err, (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(this.err)))
+      .when(!!this.err, (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(this.err)));
+    return v_flex().id("fb-dialog").track_focus(this.handle)
+      .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); } })
+      .size_full().bg(t.popover).text_color(t.foreground).border_t(3).border_color(ink)
+      .child(v_flex().flex_none().px(22).pt(16).gap(8)
+        .child(h_flex().items_center().gap(9)
+          .child(div().px(7).py(3).rounded(5).bg(tint(ink)).font_family(MONO).text_size(10).font_semibold().text_color(ink).child(word.toUpperCase()))
+          .child(div().flex_1().truncate().text_size(11).text_color(t.muted).child(r.workflow + "  /  " + r.repo))
+          .child(note(ago(r.touched) + " ago"))
+          .child(btn("fb-close", "Close", false, () => closeOverlay(props().overlay)).h(25).px(9)))
+        .child(div().text_size(17).font_semibold().child(r.task || "(no task)"))
+        .child(h_flex().gap(14).items_center().flex_wrap()
+          .when(!!facts(r), (el) => el.child(note(facts(r))))
+          .when(!!checks.length, (el) => el.child(div().text_size(11).text_color(passed === checks.length ? "#60bd91" : t.working)
+            .child(passed + "/" + checks.length + (d?.partial_checks ? " shown checks passed" : " checks passed")))))
+        .child(h_flex().gap(7).child(tab("Report")).child(tab("Reviews", reviews.length)).child(tab("Checks", checks.length)).child(tab("Run details"))))
+      .child(div().id("fb-scroll-" + this.section + this.review).flex_1().min_h(0).bg(t.background).overflow_y_scrollbar().child(body))
+      .child(v_flex().flex_none().px(20).py(12).gap(6).child(controls)
       .child(h_flex().flex_wrap().gap(8).justify_end()
         .when(!!r.panes, (el) => el.child(btn("fb-panes", `Panes (${r.panes?.panes})`, false, () => { run("tab.select", { id: r.panes.tab }); closeOverlay(props().overlay); })))
-        .child(btn("fb-report", "Report", false, () => exec("open", ["-t", `${r.dir}/report.md`])))
-        .when(!!r.pr, (el) => el.child(btn("fb-pr", "PR ↗", false, () => exec("open", [r.pr]))))
+        .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(10.5).text_color(t.muted).child(d?.branch || r.repo))
+        .when(!!r.pr, (el) => el.child(btn("fb-pr", (prNum(r) ? "PR #" + prNum(r) : "PR") + " ↗", true, () => exec("open", [r.pr]))))
         .when(canCheck, (el) => el.child(btn("fb-check", this.busy.check ? "Checking…" : "Check PR", true, (_e, cx) => this.queueAction(cx, "check", 'pr-steward reconcile "$1" "$2" "$3"', [r.dir, r.pr, r.steward_rev ?? "0"]))))
         .when(watching(r) && r.watcher_health !== "missing" && r.stop_requested, (el) => el.child(div().text_size(10).text_color(t.dim).child("Stopping at next poll")))
         .when(watching(r) && r.watcher_health !== "missing" && !!r.pr && !r.stop_requested, (el) => el.child(btn("fb-stop", this.busy.stop ? "Stopping…" : "Stop monitoring", false, (_e, cx) => this.queueAction(cx, "stop", 'pr-steward stop "$1" "$2" "$3"', [r.dir, r.pr, r.steward_rev ?? "0"]))))
-        .when(canAnswer, (el) => el.child(btn("fb-answer", this.busy.answer ? "Resuming…" : "Answer and resume", true, (_e, cx) => !this.busy.answer && this.resume(cx)))));
+        .when(canAnswer, (el) => el.child(btn("fb-answer", this.busy.answer ? "Resuming…" : "Answer and resume", true, (_e, cx) => !this.busy.answer && this.resume(cx))))));
   }
 
   render(cx) {
-    return this.dialog ? this.renderDialog(cx) : this.renderPanel(cx);
+    return this.dialog ? this.renderDialog(cx) : this.renderPanel();
   }
 }
