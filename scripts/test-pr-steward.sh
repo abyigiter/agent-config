@@ -124,7 +124,7 @@ cat > "$F/bin/git" <<'EOF'
 case "$1" in
   -C|symbolic-ref) exit 1 ;;
   remote)
-    if [[ "$3" == --push && "${RACE:-}" == wrongremote ]]; then echo git@github.com:o/other.git
+    if [ "$3" = --push ] && [ "${RACE:-}" = wrongremote ]; then echo git@github.com:o/other.git
     else echo https://github.com/o/r.git; fi ;;
   branch) echo "${TEST_BRANCH:-main}" ;;
   rev-parse)
