@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """JSON for the Factory board mod: recent workflow runs and every repo's agent-queue, from ~/.agents/repos.
   factory-board [hours]    recent runs (default 48 hours) and active PR watchers, newest first"""
-import os, sys, json, time, subprocess, sqlite3
+import os, sys, json, time, subprocess, sqlite3, fcntl
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -18,6 +18,28 @@ def head(path, n=8):
             return "".join(f.readline() for _ in range(n)).strip()
     except OSError:
         return ""
+
+def watcher_health(directory, fields, revision):
+    if not revision.isdecimal():
+        return "unknown"
+    try:
+        started = int(fields.get("steward_started") or 0)
+        poll = int(fields.get("steward_poll") or 300)
+        with (Path(directory) / "steward" / f"watch.{revision}").open("rb") as lock:
+            try:
+                fcntl.lockf(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # A worker can spend much longer than a poll interval on a fix.
+                if fields["steward"] == "watching" and time.time() - os.fstat(lock.fileno()).st_mtime > max(180, 3 * poll):
+                    return "overdue"
+                return "live"
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        return "unknown"
+    if not started:
+        return "unknown"
+    return "starting" if time.time() - started < 30 else "missing"
 
 # Herdr terminal -> its tab and whether that tab still exists, so the board can jump to a run's panes.
 tabs = {}
@@ -102,7 +124,8 @@ for root, snap in snapshots.items():
         queues.append({"repo": repo, "dir": snap["repo"], "paused": paused, "pending_items": pending_items, **counts})
     for d, (s, mtime) in snap["runs"].items():
         steward = s.get("steward", "")
-        if mtime < since and not (s.get("pr") and (steward == "watching" or steward.startswith("fixing"))):
+        monitored = s.get("pr") and (steward == "watching" or steward.startswith("fixing"))
+        if mtime < since and not monitored:
             continue
         st = s.get("status", "?")
         revision = s.get("steward_rev") or "0"
@@ -115,6 +138,7 @@ for root, snap in snapshots.items():
             "replan": s.get("replan", ""), "pr": s.get("pr", ""), "worktree": s.get("worktree", ""),
             "steward": s.get("steward", ""), "pr_outcome": s.get("pr_outcome", ""),
             "steward_rev": revision,
+            "watcher_health": watcher_health(d, s, revision) if monitored else "",
             "stop_requested": bool(s.get("pr")) and head(os.path.join(d, "steward", f"stop{suffix}"), 1) == s["pr"],
             "budget_block": s.get("budget_block", ""),
             "touched": int(mtime * 1000),

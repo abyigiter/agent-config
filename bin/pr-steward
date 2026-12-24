@@ -3,6 +3,7 @@
 #   pr-steward start <run-dir>   start the watcher: in Herdr a helper of the run's main session with no pane (open it from the agents list), else in the background (log in
 #                                <run-dir>/steward/log). Run it from the run's checkout (worktree or repo).
 #   pr-steward watch <run-dir> [expected-pr revision]   the watcher loop (what start runs)
+#   pr-steward reconcile <run-dir> [expected-pr revision]   check a missing watcher against GitHub without restarting it
 #   pr-steward stop <run-dir> [expected-pr [revision]]    stop this PR's watcher at its next poll
 # Every PR_STEWARD_POLL seconds (default 300; PR_STEWARD_FAST, default 60, while checks run) it asks gh for the PR's state, checks and unresolved review threads.
 # No tokens are spent while CI is green or pending and no new thread is open. A finished head commit with failed
@@ -22,7 +23,7 @@ zmodload zsh/datetime
 here="${0:A:h}"
 die() { print -u2 "pr-steward: $*"; exit 1; }
 usage() { sed -n '/^#   pr-steward/s/^#   //p' "$0" >&2; exit 2; }
-[[ $# == 2 || ( $# == 3 && "$1" == stop && -n "$3" ) || ( $# == 4 && "$1" == (stop|watch) && -n "$3" && "$4" == <-> ) ]] || usage
+[[ $# == 2 || ( $# == 3 && "$1" == stop && -n "$3" ) || ( $# == 4 && "$1" == (stop|watch|reconcile) && -n "$3" && "$4" == <-> ) ]] || usage
 cmd="$1" dir="${2:A}"
 [[ -f "$dir/state.md" ]] || die "no run dir $dir"
 sd="$dir/steward"
@@ -45,14 +46,49 @@ rev="${4:-$(revision)}"
 suffix=""
 [[ "$rev" == 0 ]] || suffix=".$rev"
 stop="$sd/stop$suffix"
+lock="$sd/watch.$rev"
+lock_watch() {
+  zmodload zsh/system
+  : >> "$lock"
+  zsystem flock -t 1 -f watch_fd "$lock" || die "watcher already running or lock unavailable"
+}
 case "$cmd" in
-  stop)
+  stop|reconcile)
     pr="$(get pr)"
     [[ -n "$pr" ]] || die "state.md has no pr="
     [[ -z "${3:-}" || "$3" == "$pr" ]] || die "PR changed: watching $pr, not $3"
     [[ "$(revision)" == "$rev" ]] || die "watcher changed"
     steward="$(get steward)"
     [[ "$steward" == (watching|fixing*) ]] || die "no active steward (steward=${steward:-none})"
+    if [[ "$cmd" == reconcile ]]; then
+      started="$(get steward_started)"
+      [[ "$started" != <-> ]] || (( EPOCHSECONDS - started >= 30 )) || die "watcher is starting"
+      lock_watch
+      if [[ "$pr" == <-> ]]; then
+        cd "$(get steward_cwd)" || die "missing PR checkout"
+      fi
+      outcome="$(python3 - "$pr" <<'PY'
+import json, re, subprocess, sys
+pr = sys.argv[1]
+if not re.fullmatch(r"(?:https://github\.com/[\w.-]+/[\w.-]+/pull/)?[0-9]+", pr):
+    sys.exit("Invalid PR reference")
+try:
+    data = json.loads(subprocess.check_output(["gh", "pr", "view", pr, "--json", "state,url,number"], timeout=20))
+except (OSError, ValueError, subprocess.SubprocessError):
+    sys.exit("GitHub check failed. No change made.")
+if pr not in (data.get("url"), str(data.get("number"))):
+    sys.exit("GitHub returned a different PR")
+if data.get("state") == "OPEN":
+    sys.exit("PR is still open. Check the watcher before restarting it with pr-steward start.")
+if data.get("state") not in ("MERGED", "CLOSED"):
+    sys.exit("Unknown PR state")
+print("merged" if data["state"] == "MERGED" else "closed_unmerged")
+PY
+)" || exit 1
+      # Fence a delayed launch and any older watcher still running without a lock.
+      suffix=".$((rev + 1))"
+      finish done "GitHub confirmed $outcome" pr_outcome="$outcome" expected_steward="$steward" steward_rev="$((rev + 1))"
+    fi
     marker="$(mktemp "$sd/stop.XXXXXX")"
     print -r -- "$pr" > "$marker"
     mv "$marker" "$stop"
@@ -61,14 +97,15 @@ case "$cmd" in
   start)
     pr="$(get pr)"; [[ -n "$pr" ]] || die "state.md has no pr="
     cwd="$(git rev-parse --show-toplevel)" || die "run it from the run's checkout"
-    st steward=watching steward_cwd="$cwd" pr_outcome="" steward_rev="$((rev + 1))"
+    st steward=watching steward_cwd="$cwd" pr_outcome="" steward_rev="$((rev + 1))" \
+      steward_started="$EPOCHSECONDS" steward_poll="${PR_STEWARD_POLL:-300}"
     rev=$((rev + 1))
     main="$(get terminal)"; main="${main:-${HC_TERMINAL_ID:-}}"
     if [[ -n "$main" ]] && command -v herdr-app >/dev/null && herdr-app ls >/dev/null 2>&1; then
       # A helper of the run's main session with no pane, like every role (hc-agent): the agents list shows it
       # under that session; click it there to look at it.
       t="$(hc run --bg --parent "$main" --no-notify --outlive-parent --label "hc-agent.role=pr-steward" --cwd "$cwd" -- \
-        zsh -c '[[ -z "$3" ]] || export AGENT_STATE_DIR="$3"; "$1" watch "$2" "$4" "$5" 2>&1 | tee -a "$2/steward/log"; exec zsh' _ "${0:A}" "$dir" "${AGENT_STATE_DIR:-}" "$pr" "$rev" \
+        zsh -o pipefail -c '[[ -z "$3" ]] || export AGENT_STATE_DIR="$3"; "$1" watch "$2" "$4" "$5" 2>&1 | tee -a "$2/steward/log"' _ "${0:A}" "$dir" "${AGENT_STATE_DIR:-}" "$pr" "$rev" \
         | python3 -c 'import sys, json; print(json.load(sys.stdin)["address"])')"
       st steward_terminal="$t"
       print -r -- "pr-steward: watching $pr as a helper of $main ($t), open it from the agents list"
@@ -86,6 +123,7 @@ PY
 esac
 
 pr="${3:-$(get pr)}"
+lock_watch
 current
 cwd="$(get steward_cwd)"
 [[ -n "$pr" && -d "$cwd" ]] || die "state.md needs pr= and steward_cwd= (use pr-steward start)"
@@ -216,6 +254,7 @@ print(json.dumps({"state": p["state"], "branch": p["headRefName"], "sha": p["hea
   j() { print -r -- "$snap" | python3 -c "import json,sys; v=json.load(sys.stdin)$1; print(v if isinstance(v,(str,int)) else json.dumps(v))"; }
   state="$(j '["state"]')" branch="$(j '["branch"]')" sha="$(j '["sha"]')"
   current
+  touch "$lock"
   case "$state" in
     MERGED) finish done "PR is $state" pr_outcome=merged ;;
     CLOSED) finish done "PR is $state" pr_outcome=closed_unmerged ;;

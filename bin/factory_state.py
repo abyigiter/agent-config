@@ -665,12 +665,14 @@ def update_run(db, directory, changes, *, create=False, admitted=False, retiring
             and stale_direct_run(directory, fields, updated, set(), now)):
         raise ReadmissionRequired("stale run requires admission")
     check_pr(fields, changes.pop("expected_pr", None), changes.pop("expected_rev", None))
+    if changes.pop("expected_steward", fields.get("steward")) != fields.get("steward"):
+        raise ValueError("steward changed while checking PR")
     if "pr" in changes and changes["pr"] != fields.get("pr") and fields.get("pr"):
         # Preserve the run's round budget, but never carry a pending reply to a new PR.
         changes["steward_rev"] = str(int(fields.get("steward_rev") or "0") + 1)
         if not fields.get("steward_first_pr"):
             changes["steward_first_pr"] = fields["pr"]
-        for key in ("pr_outcome", "steward", "steward_post", "steward_terminal"):
+        for key in ("pr_outcome", "steward", "steward_post", "steward_terminal", "steward_started", "steward_poll"):
             if fields.get(key):
                 changes.setdefault(key, "")
     if "status" in changes:

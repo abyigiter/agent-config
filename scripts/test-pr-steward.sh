@@ -49,6 +49,12 @@ case "$1" in
   pr)
     if [[ "$2" == view ]]; then
       log "pr-view"
+      if [[ -n "${PROBE_RUN:-}" ]]; then
+        factory-board 0 >"$FAKE/live.json"
+        touch -t 202001010000 "$PROBE_RUN/steward/watch.0"
+        factory-board 0 >"$FAKE/overdue.json"
+      fi
+      if [[ -n "${CHANGE_RUN:-}" ]]; then agent-state set "$CHANGE_RUN" pr=2; fi
       if [[ -f "$FAKE/viewed" ]]; then
         if [[ -f "$FAKE/merged" ]]; then cat "$FAKE/snap-merged.json"; else cat "$FAKE/snap-closed.json"; fi
       else : >"$FAKE/viewed"; cat "$FAKE/snap.json"; fi
@@ -366,3 +372,52 @@ run = next(r for r in json.load(sys.stdin)["runs"] if r["dir"] == sys.argv[1])
 assert "used 1 rounds" in run["question"], run
 ' "$d"
 echo "ok   a delayed report cannot replace the active watcher report"
+
+export PATH="$F/bin:$here/bin:$PATH" FAKE="$F" AGENT_STATE_DIR="$F/health"
+pr=https://github.com/o/r/pull/1
+d="$(agent-state run implement health)"
+agent-state set "$d" pr="$pr" steward=watching steward_cwd="$F/work" status=done
+health() {
+  python3 -c 'import json,sys
+r, = json.load(sys.stdin)["runs"]
+assert r["watcher_health"] == sys.argv[1], r' "$1"
+}
+factory-board 0 | health unknown
+[[ ! -f "$d/steward/watch.0" ]]
+PROBE_RUN="$d" pr-steward watch "$d"
+health live <"$F/live.json"
+health overdue <"$F/overdue.json"
+echo "ok   board distinguishes legacy, live and overdue watchers without starting them"
+
+agent-state set "$d" steward=watching steward_started=1 pr_outcome=
+factory-board 0 | health missing
+: >"$F/gh.log"
+python3 - "$d" <<'PY'
+from pathlib import Path
+import fcntl, subprocess, sys
+with (Path(sys.argv[1]) / "steward/watch.0").open("a") as f:
+    fcntl.lockf(f, fcntl.LOCK_EX)
+    r = subprocess.run(["pr-steward", "reconcile", sys.argv[1]], capture_output=True, text=True)
+    assert r.returncode and "already running" in r.stderr, r
+PY
+[[ ! -s "$F/gh.log" ]]
+pr-steward reconcile "$d" "$pr" 0
+[[ "$(agent-state get "$d" pr_outcome)" == merged && "$(agent-state get "$d" steward)" == "done" ]]
+if pr-steward reconcile "$d" "$pr" 0 2>"$F/err"; then exit 1; fi
+[[ "$(<"$F/gh.log")" == pr-view ]]
+echo "ok   only an inactive revision can reconcile and a replay cannot query or publish"
+
+agent-state set "$d" steward=watching pr_outcome=
+mv "$F/viewed" "$F/before-open"
+printf '{"state":"OPEN","number":1,"url":"%s"}\n' "$pr" >"$F/snap.json"
+if pr-steward reconcile "$d" 2>"$F/err"; then exit 1; fi
+grep -q 'still open' "$F/err"
+[[ "$(agent-state get "$d" steward)" == watching && -z "$(agent-state get "$d" pr_outcome)" ]]
+mv "$F/merged" "$F/before-closed"
+pr-steward reconcile "$d"
+[[ "$(agent-state get "$d" pr_outcome)" == closed_unmerged ]]
+agent-state set "$d" steward=watching pr_outcome=
+if CHANGE_RUN="$d" pr-steward reconcile "$d" 2>"$F/err"; then exit 1; fi
+grep -q 'PR changed' "$F/err"
+[[ "$(agent-state get "$d" pr)" == 2 && -z "$(agent-state get "$d" pr_outcome)" ]]
+echo "ok   open stays open, closed stays distinct from merged, reassignment wins over late results"
