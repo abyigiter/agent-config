@@ -381,7 +381,9 @@ Same names and arguments on both platforms.
 - `agent-queue list`: every item; blocked ones show their question.
 - `agent-queue answer <id> "<answer>"`: write the answer to the run (`answer.md`) and queue it again with `resume`.
 
-**Scorecard.** `agent-stats [days] [--repo <key>]`: per workflow, runs, done/blocked/failed, escalation and replan rates, review BLOCKs per run, provider capacity errors and median minutes, then median minutes per role.
+**Scorecard.** Open Factory → Stats for the last seven days or a run → Metrics. `agent-stats [days] [--repo <key>]` groups outcomes and first recorded reviews by workflow. `agent-stats --run <dir>` shows one run. Add `--json` for structured output. Execution counts running intervals, excluding blocked time and PR monitoring. Imported runs without event history have unknown timing.
+
+**Load spend** (CLI `--spend`) reads CodeBurn totals and local Claude and Pi session logs on demand. Only sessions linked to one run and helper role count. Main sessions, ambiguous matches and other providers are excluded. The result is partial and cannot enforce a dollar budget.
 
 **After the PR.** `pr-steward` handles failed checks and small review comments on its own (max 3 rounds). For merge conflicts or a long review, type `/steward` in a Claude session on its branch; Claude can't start `/steward` itself.
 

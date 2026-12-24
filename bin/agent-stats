@@ -1,74 +1,192 @@
 #!/usr/bin/env python3
-"""Factory scorecard from the run dirs under ~/.agents/repos (AGENT_STATE_DIR overrides).
-  agent-stats [days] [--repo <key>]    default: last 7 days, every repo
-Per workflow: runs, done/blocked/failed, escalated (tier > 1), replanned, review BLOCKs per run,
-provider capacity errors, median minutes. Then median minutes per role."""
-import os, re, sys, glob, sqlite3, statistics, datetime as dt
+"""Factory scorecard. Timing uses recorded status transitions, excluding PR monitoring."""
+import argparse
+from collections import Counter, defaultdict
+import datetime as dt
+import json
+import os
 from pathlib import Path
+import re
+import sqlite3
+import statistics
+import sys
 
 sys.dont_write_bytecode = True
-from factory_state import snapshot
+from factory_state import check_directory, connect, legacy
 
-args = sys.argv[1:]
-repo = None
-if "--repo" in args:
-    i = args.index("--repo"); repo = args[i + 1]; del args[i:i + 2]
-if args and not args[0].isdigit():
-    sys.exit(__doc__)
-days = int(args[0]) if args else 7
-base = os.environ.get("AGENT_STATE_DIR", os.path.expanduser("~/.agents/repos"))
-since = dt.datetime.now().astimezone() - dt.timedelta(days=days)
 CAPACITY = re.compile(r"fleet_capacity_exhausted|rate.?limit(ed)?\b|\b429 Too Many", re.I)
+BLOCK = re.compile(r'"verdict"\s*:\s*"BLOCK"')
 
-def runs():
-    for root in Path(base).glob(repo or "*"):
-        if not root.is_dir():
+
+def repositories(base, repo, directory):
+    for root in base.iterdir() if base.is_dir() else ():
+        if not root.is_dir() or (repo and root.name != repo) or (directory and directory.parent.parent != root):
             continue
+        db = None
         try:
-            yield from snapshot(root)[0].items()
+            db = connect(root, readonly=True)
+            if db is None:
+                for d, (fields, _) in legacy(root)[0].items():
+                    if not directory or str(directory) == d:
+                        yield d, fields, [], None
+                continue
+            db.execute("BEGIN")
+            events, queued, bound = defaultdict(list), {}, {}
+            for row in db.execute("""SELECT at,kind,run,item,data FROM events
+                    WHERE kind IN ('run.created','run.updated','queue.added','queue.bound') ORDER BY id"""):
+                kind, at, d = row["kind"], row["at"], row["run"]
+                if kind == "queue.added":
+                    queued[row["item"]] = at
+                elif kind == "queue.bound":
+                    bound[d] = queued.get(row["item"])
+                elif not directory or d == str(directory):
+                    events[d].append((at, kind, json.loads(row["data"])["changes"]))
+            for d, data in db.execute("SELECT dir,fields FROM runs"):
+                if not directory or d == str(directory):
+                    check_directory(root, d)
+                    yield d, json.loads(data), events[d], bound.get(d)
         except (OSError, ValueError, sqlite3.Error) as err:
             print(f"agent-stats: {root}: {err}", file=sys.stderr)
+        finally:
+            if db is not None:
+                db.close()
 
-def grep(d, pattern, rx):
-    return sum(1 for f in glob.glob(os.path.join(d, pattern)) if rx.search(open(f, errors="replace").read()))
 
-wf, roles = {}, {}
-for d, (s, updated) in runs():
-    try:
-        created = dt.datetime.strptime(s.get("created", ""), "%Y-%m-%dT%H:%M:%S%z")
-    except ValueError:
-        continue
-    if created < since:
-        continue
-    w = wf.setdefault(s.get("workflow", "?"), {"runs": 0, "status": {}, "esc": 0, "replan": 0, "blocks": 0, "cap": 0, "mins": [], "merged": 0, "closed": 0})
-    w["runs"] += 1
-    st = s.get("status", "?")
-    w["status"][st] = w["status"].get(st, 0) + 1
-    outcome = s.get("pr_outcome", "")
-    if outcome == "merged":
-        w["merged"] += 1
-    elif outcome == "closed_unmerged":
-        w["closed"] += 1
-    w["esc"] += int(s.get("tier", "1") or 1) > 1
-    w["replan"] += s.get("replan", "0") not in ("", "0")
-    w["blocks"] += grep(d, "review*-out.md", re.compile(r'"verdict"\s*:\s*"BLOCK"'))
-    w["cap"] += grep(d, "worker*-out.md", CAPACITY) > 0
-    if st in ("done", "blocked", "failed"):
-        w["mins"].append((updated - created.timestamp()) / 60)
-    for k, v in s.items():
-        if k.endswith("_secs") and v.isdigit():
-            roles.setdefault(k[:-5], []).append(int(v) / 60)
+def timing(events, queued, now):
+    # An imported terminal run has no trustworthy completion timestamp.
+    if not events or events[0][1] != "run.created":
+        return None
+    start = last = events[0][0]
+    state = "running"
+    active = waiting = 0
+    for at, _, changes in events:
+        if "status" not in changes or state == changes["status"]:
+            continue
+        if at < last:
+            return None
+        if state == "running":
+            active += at - last
+        else:
+            waiting += at - last
+        last, state = at, changes["status"]
+    if state == "running":
+        active += max(0, now - last)
+    elif state == "blocked":
+        waiting += max(0, now - last)
+    return {"active": round(active), "waiting": round(waiting),
+            "queue": round(start - queued) if queued is not None and start >= queued else None}
 
-if not wf:
-    sys.exit(f"no runs in the last {days} days under {base}")
-pct = lambda a, b: f"{100 * a // b}%" if b else "-"
-med = lambda xs: f"{statistics.median(xs):.0f}" if xs else "-"
-print(f"Last {days} days{' in ' + repo if repo else ''}")
-print(f"{'workflow':<16}{'runs':>5}{'done':>6}{'blocked':>8}{'failed':>7}{'escal':>7}{'replan':>7}{'BLOCK/run':>10}{'429':>5}{'merged':>7}{'closed':>7}{'min':>5}")
-for name, w in sorted(wf.items(), key=lambda x: -x[1]["runs"]):
-    n, c = w["runs"], w["status"]
-    print(f"{name:<16}{n:>5}{pct(c.get('done', 0), n):>6}{pct(c.get('blocked', 0), n):>8}{pct(c.get('failed', 0), n):>7}"
-          f"{pct(w['esc'], n):>7}{pct(w['replan'], n):>7}{w['blocks'] / n:>10.1f}{w['cap']:>5}{w['merged']:>7}{w['closed']:>7}{med(w['mins']):>5}")
-print("\nrole minutes (median, runs)")
-for r, xs in sorted(roles.items(), key=lambda x: -len(x[1]))[:12]:
-    print(f"  {r:<20}{med(xs):>5}{len(xs):>6}")
+
+def matching(folder, pattern, rx):
+    count = 0
+    for path in folder.glob(pattern):
+        try:
+            if not path.is_symlink() and path.is_file() and rx.search(path.read_text(errors="replace")):
+                count += 1
+        except OSError:
+            pass
+    return count
+
+
+def summary(rows):
+    times = [r["time"] for r in rows if r["time"] and r["state"] == "done"]
+    first = Counter(r["reviews"][0] for r in rows if r["reviews"])
+    metrics = {"runs": len(rows), "status": Counter(r["state"] for r in rows),
+               "outcomes": Counter(r["outcome"] for r in rows if r["outcome"]),
+               "reviewed": sum(first.values()), "accepted": first["OK"] + first["OK with notes"],
+               "blocks": sum(r["blocks"] for r in rows), "review_blocks": first["BLOCK"], "ac_failed": first["AC_FAIL"],
+               "replanned": sum(r["replan"] for r in rows), "higher_tier": sum(r["higher"] for r in rows),
+               "capacity": sum(r["capacity"] for r in rows), "timed": len(times)}
+    for key in ("active", "waiting", "queue"):
+        values = [t[key] for t in times if t[key] is not None]
+        metrics[key] = statistics.median(values) if values else None
+    return metrics
+
+
+def score(args):
+    base = Path(os.environ.get("AGENT_STATE_DIR", "~/.agents/repos")).expanduser()
+    now = dt.datetime.now().astimezone()
+    since = now - dt.timedelta(days=args.days)
+    roles, workflows, selected = defaultdict(list), defaultdict(list), {}
+    rows = []
+    for d, fields, events, queued in repositories(base, args.repo, args.run):
+        try:
+            created = dt.datetime.fromisoformat(fields["created"]).astimezone()
+        except (KeyError, ValueError):
+            continue
+        if args.run:
+            since = created
+        elif created < since:
+            continue
+        selected[d] = fields
+        reviews = [c["review_result"] for _, _, c in events if "review_result" in c]
+        row = {"state": fields.get("status", "?"), "outcome": fields.get("pr_outcome"),
+               "higher": int(fields.get("tier") or 1) > 1, "replan": fields.get("replan", "0") not in ("", "0"),
+               "blocks": matching(Path(d), "review*-out.md", BLOCK),
+               "capacity": bool(matching(Path(d), "worker*-out.md", CAPACITY)),
+               "reviews": reviews, "time": timing(events, queued, now.timestamp())}
+        workflows[fields.get("workflow", "?")].append(row)
+        rows.append(row)
+        for key, value in fields.items():
+            if key.endswith("_secs") and value.isdigit():
+                roles[key[:-5]].append(int(value))
+    if args.run and not rows:
+        sys.exit("agent-stats: run unavailable")
+    data = {"summary": summary(rows), "workflows": {k: summary(v) for k, v in sorted(workflows.items(), key=lambda p: -len(p[1]))},
+            "roles": {k: {"seconds": statistics.median(v), "runs": len(v)} for k, v in sorted(roles.items(), key=lambda p: -len(p[1]))}}
+    if args.run:
+        data["run"] = rows[0]
+    if args.spend and rows:
+        from factory_spend import spend
+        data["spend"] = spend(selected, since.date().isoformat(), now.date().isoformat())
+    return data
+
+
+def show(args, data):
+    def pct(n, total):
+        return f"{100 * n // total}%" if total else "-"
+
+    print(str(args.run) if args.run else f"Last {args.days} days" + (f" in {args.repo}" if args.repo else ""))
+    print(f"{'workflow':<16}{'runs':>5}{'done':>6}{'blocked':>8}{'failed':>7}{'tier>1':>8}{'replan':>7}"
+          f"{'BLOCK/run':>10}{'429':>5}{'1st OK':>8}{'merged':>7}{'closed':>7}{'min':>5}")
+    for name, w in data["workflows"].items():
+        n, c = w["runs"], w["status"]
+        active = w["active"] if not args.run else (data["run"]["time"] or {}).get("active")
+        minutes = f"{active / 60:.0f}" if active is not None else "-"
+        print(f"{name:<16}{n:>5}{pct(c['done'], n):>6}{pct(c['blocked'], n):>8}{pct(c['failed'], n):>7}"
+              f"{pct(w['higher_tier'], n):>8}{pct(w['replanned'], n):>7}{w['blocks']/n:>10.1f}{w['capacity']:>5}"
+              f"{pct(w['accepted'], w['reviewed']):>8}{w['outcomes']['merged']:>7}{w['outcomes']['closed_unmerged']:>7}{minutes:>5}")
+    s = data["summary"]
+    print(f"Timed completions: {s['timed']}/{s['status']['done']}. First recorded reviews: {s['reviewed']}.")
+    times = data["run"]["time"] if args.run else s
+    if times and times["active"] is not None:
+        print("Time in minutes" + ("" if args.run else " (median)") + ": " + ", ".join(
+            f"{k} {times[k]/60:.1f}" for k in ("active", "waiting", "queue") if times[k] is not None))
+    print("\nrole minutes (median, runs)")
+    for name, role in list(data["roles"].items())[:12]:
+        print(f"  {name:<20}{role['seconds']/60:>5.0f}{role['runs']:>6}")
+    if cost := data.get("spend"):
+        if cost.get("usd") is None:
+            print(cost.get("error", "No matched helper spend."))
+        else:
+            print(f"\nMatched helper spend (partial): ${cost['usd']:.2f} across {cost['matched']} runs")
+            for key in ("roles", "models", "workflows", "repos"):
+                print(f"  {key}: " + ", ".join(f"{k} ${v:.2f}" for k, v in cost[key].items()))
+            if cost["merged"]:
+                print(f"Matched spend per merged PR: ${cost['per_merged']:.2f} ({cost['merged']} PRs)")
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("days", nargs="?", type=int, default=7)
+parser.add_argument("--repo")
+parser.add_argument("--run", type=Path, help="one exact run directory, regardless of age")
+parser.add_argument("--json", action="store_true")
+parser.add_argument("--spend", action="store_true", help="match CodeBurn helper sessions locally (partial)")
+args = parser.parse_args()
+if not 0 < args.days <= 36500:
+    parser.error("days must be between 1 and 36500")
+data = score(args)
+if args.json:
+    print(json.dumps(data))
+else:
+    show(args, data)
