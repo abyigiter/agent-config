@@ -1,12 +1,16 @@
 /**
  * @typedef {{repo: string, dir: string, task: string, workflow: string, status: string, touched: number,
  *   step?: string, worktree?: string, pr?: string, pr_outcome?: string, steward?: string, watcher_health?: string,
- *   budget_block?: string, question?: string, queue?: {state: string, dir: string, id: string, rc?: number | string},
+ *   feature?: string, budget_block?: string, question?: string, queue?: {state: string, dir: string, id: string, rc?: number | string},
  *   terminal?: string, panes?: {terminal?: string, tab?: string, panes: number, helper?: boolean}}} Run
  * @typedef {{id: string, task: string, reason?: string, revision?: string}} Pending
  * @typedef {{repo: string, dir: string, pending_items: Pending[], paused: boolean, pending: number,
  *   running: number, blocked: number, failed: number}} Queue
- * @typedef {{runs: Run[], queues: Queue[], at: number}} Snapshot
+ * @typedef {{id: string, name: string, repo: string, owner: "live" | "offline" | "unknown", terminal?: string,
+ *   refs: string[], prs?: string[], pending: number, inbox: string[], runs: string[]}} Feature
+ * @typedef {{id: string, name: string, repo: string, owner: "live" | "offline" | "unknown", terminal?: string,
+ *   refs: string[], prs: string[], pending: number, inbox: string[], runs: Run[], historical: string[]}} FeatureGroup
+ * @typedef {{runs: Run[], queues: Queue[], features?: Feature[], at: number}} Snapshot
  * @typedef {{attention: number, running: number, queue: number}} Totals
  */
 
@@ -21,7 +25,7 @@ export const queueParent = (dir, panes, terminals) => {
 
 /** @param {Run} r */
 export const watching = (r) => !!r.steward && (r.steward === "watching" || r.steward.startsWith("fixing"));
-/** @param {Run} r */
+/** @param {{pr?: string}} r */
 export const prNum = (r) => String(r.pr || "").match(/(?:^|\/)(\d+)\/?(?:[?#].*)?$/)?.[1];
 export const canOpenPR = (url) => /^https:\/\/[a-z0-9.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?(?:[?#][^\s]*)?$/i.test(url);
 
@@ -39,6 +43,20 @@ export function display(r) {
   if (r.status === "running") return ["running", "running"];
   const outcome = r.pr_outcome === "closed_unmerged" ? "closed unmerged" : r.pr_outcome;
   return ["finished", outcome || r.status];
+}
+
+/** @param {Run[]} runs @param {number} pending */
+export function featureProgress(runs, pending) {
+  const counts = new Map();
+  for (const r of runs) {
+    const [station] = display(r);
+    const label = station === "finished" ? r.status : station === "watch" ? "watching"
+      : station === "attention" ? "needs attention" : station === "queue" ? "queued" : station;
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  const parts = [...counts].map(([label, n]) => `${n} ${label}`);
+  if (pending) parts.push(`${pending} follow-up${pending === 1 ? "" : "s"}`);
+  return parts.join(" · ") || "No runs yet";
 }
 
 /** @param {Run} r */
@@ -87,6 +105,37 @@ export function board(data, repo = "", search = "", helpers = new Set()) {
   /** @param {Run} r @param {string} word */
   const matchRun = (r, word) => matches(r.repo, r.task, r.workflow, r.step, word, r.question, r.budget_block,
     r.worktree, r.pr, prNum(r) && `#${prNum(r)}`, r.queue?.id, r.panes?.terminal);
+  const runs = (data?.runs ?? []).map((row) => withHelper(row, helpers));
+
+  // Resolve feature groups first so each grouped run renders once, under its feature.
+  /** @type {Map<string, string>} run dir -> feature id */
+  const dirFeature = new Map();
+  for (const f of data?.features ?? []) for (const dir of f.runs ?? []) if (!dirFeature.has(dir)) dirFeature.set(dir, f.id);
+  /** @type {Map<string, Run[]>} */
+  const member = new Map();
+  for (const f of data?.features ?? []) member.set(f.id, []);
+  for (const r of runs) {
+    const fid = dirFeature.get(r.dir) ?? r.feature;
+    if (fid && member.has(fid)) member.get(fid).push(r);
+  }
+  /** @type {Set<string>} run dirs rendered inside a visible feature */
+  const grouped = new Set();
+  /** @type {FeatureGroup[]} */
+  const features = [];
+  const snapDirs = new Set(runs.map((r) => r.dir));
+  for (const f of data?.features ?? []) {
+    const all = member.get(f.id) ?? [];
+    const shown = repo ? all.filter((r) => r.repo === repo) : all;
+    const byRepo = !repo || f.repo === repo || shown.length > 0;
+    const bySearch = !query || matches(f.id, f.name, f.repo, ...(f.refs ?? []), ...(f.inbox ?? []))
+      || all.some((r) => matchRun(r, ""));
+    if (!byRepo || !bySearch) continue;
+    for (const r of shown) grouped.add(r.dir);
+    const urls = f.prs ?? shown.map((r) => r.pr ?? "");
+    const prs = [...new Set(urls.filter(canOpenPR))];
+    features.push({ ...f, prs, runs: shown, historical: (f.runs ?? []).filter((dir) => !snapDirs.has(dir)) });
+  }
+
   const buckets = Object.fromEntries(STATIONS.map((key) => [key, /** @type {Run[]} */ ([])]));
   /** @type {Map<string, Totals>} */
   const repos = new Map();
@@ -98,8 +147,7 @@ export function board(data, repo = "", search = "", helpers = new Set()) {
   // A pending item owns its linked run, including when only the run matches the search.
   /** @type {Map<string, Run>} */
   const bound = new Map();
-  for (const row of data?.runs ?? []) {
-    const r = withHelper(row, helpers);
+  for (const r of runs) {
     const [station, word] = display(r);
     const totals = summary(r.repo);
     if (station === "queue") {
@@ -133,5 +181,7 @@ export function board(data, repo = "", search = "", helpers = new Set()) {
     counts.queue += pending_items.length;
     if (all || pending_items.length) queues.push({ ...q, pending_items });
   }
-  return { buckets, counts, queues, repos };
+  // Never hide an idle feature's repo from the picker.
+  for (const f of data?.features ?? []) summary(f.repo);
+  return { buckets, counts, queues, repos, features, grouped };
 }

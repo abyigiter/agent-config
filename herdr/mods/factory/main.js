@@ -3,9 +3,9 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popover, TextareaState, Textarea, TextView } from "gpui-base";
 import { exec, run, theme, checking, window, panes, terminals, props, openOverlay, closeOverlay, shared, setShared } from "herdr";
-import { LABEL, STATIONS, board, canOpenPR, canResume, display, prNum, queueParent, reason, waiting, watching, withHelper } from "./board.js";
+import { LABEL, STATIONS, board, canOpenPR, canResume, display, featureProgress, prNum, queueParent, reason, waiting, watching, withHelper } from "./board.js";
 
-/** @import { Run, Snapshot, Totals } from "./board.js" */
+/** @import { FeatureGroup, Run, Snapshot, Totals } from "./board.js" */
 /** @import { ClickEvent, Context } from "gpui-kit" */
 /** @typedef {Record<string, import("gpui-kit").Color>} Theme */
 /** @typedef {(e: ClickEvent, cx: Context) => void} Click */
@@ -61,7 +61,7 @@ const link = (id, label, hint, t, action) => div().id(id).flex_none().px(4).h(20
   .on_click((_e, cx) => { cx.stop_propagation(); action(); }).child(label);
 /** @param {Run} r @param {Theme} t */
 const jump = (r, t) => link(`fb-go-${r.dir}`, r.panes.helper ? "Helper ▸" : `${r.panes.panes} ▸`, r.panes.terminal ? `Focus ${r.panes.terminal}` : "Open tab", t, () => focusRun(r));
-/** @param {Run} r @param {Theme} t */
+/** @param {{pr?: string, dir?: string}} r @param {Theme} t */
 const pull = (r, t) => {
   const number = prNum(r);
   const label = number ? `#${number}` : "PR";
@@ -216,11 +216,62 @@ export default class Factory extends View {
         .child(v_flex().max_h(260).overflow_y_scrollbar().children([...repos.keys()].sort().map((name) => option(name, repos.get(name)))))));
   }
 
+  /** @param {FeatureGroup[]} features @param {Theme} t */
+  featuresSection(features, t) {
+    const head = h_flex().gap(8).items_center().px(6).pt(12).pb(5).font_family(MONO)
+      .child(div().text_size(10).font_semibold().text_color(t.accent).child("FEATURES"))
+      .child(div().flex_1().h(1).bg(t.border))
+      .child(div().text_size(10).text_color(t.muted).child(twoDigits(features.length)));
+    return [head, ...features.map((f) => this.feature(f, t))];
+  }
+
+  /** @param {FeatureGroup} f @param {Theme} t */
+  feature(f, t) {
+    const runs = [...(f.runs ?? [])].sort((a, b) => (b.touched ?? 0) - (a.touched ?? 0));
+    const progress = featureProgress(runs, f.pending);
+    const live = f.owner === "live" && !!f.terminal;
+    const owner = live ? "live" : f.owner === "offline" ? "offline" : "unknown";
+    const ownerInk = live ? "#60bd91" : f.owner === "offline" ? t.muted : AMBER;
+    const prs = f.prs;
+    const blockers = runs.filter((r) => display(r)[0] === "attention").map((r) => reason(r)).filter(Boolean).slice(0, 3);
+    const inbox = f.inbox ?? [];
+    const refs = f.refs ?? [];
+
+    return v_flex().id(`ff-${f.id}`).gap(6).px(8).py(7).rounded(7).bg(t.raised).border_1().border_color(t.border)
+      .child(h_flex().gap(8).items_center()
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(f.name))
+          .child(div().truncate().text_size(10).text_color(t.muted).child([f.repo, progress].filter(Boolean).join("  ·  "))))
+        .child(h_flex().flex_none().gap(5).items_center()
+          .when(live, (el) => el.child(link(`ff-owner-${f.id}`, "Owner ▸", `Focus verified live owner · ${f.terminal}`, t,
+            () => run("pane.focus", { terminal: f.terminal }))))
+          .child(div().px(7).py(3).rounded(5).bg(tint(ownerInk)).text_size(10).font_medium().text_color(ownerInk).child(owner))))
+      .when(refs.length, (el) => el.child(h_flex().flex_wrap().gap(4)
+        .children(refs.map((ref) => div().id(`ff-ref-${f.id}-${ref}`).px(6).py(2).rounded(4).bg(t.background)
+          .text_size(9.5).text_color(t.muted).child(ref)))))
+      .when(inbox.length, (el) => el.child(v_flex().gap(2)
+        .child(div().text_size(9.5).font_family(MONO).text_color(t.dim).child("FOLLOW-UPS"))
+        .children(inbox.map((item) => h_flex().gap(5).items_center()
+          .child(div().size(3).flex_none().rounded(2).bg(t.accent))
+          .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.foreground).child(item))))))
+      .when(blockers.length, (el) => el.child(h_flex().flex_wrap().gap(4)
+        .children(blockers.map((why, i) => div().id(`ff-block-${f.id}-${i}`).px(6).py(2).rounded(4).bg(tint(t.blocked))
+          .text_size(9.5).text_color(t.blocked).child(why)))))
+      .when(prs.length, (el) => el.child(h_flex().flex_wrap().gap(4).items_center()
+        .children(prs.map((url, i) => pull({ pr: url, dir: `${f.id}-pr-${i}` }, t)))))
+      .when(runs.length, (el) => el.child(v_flex().gap(1).children(runs.map((r) => this.row(r, t)))))
+      .when(f.historical.length, (el) => el.child(v_flex().gap(1).children(f.historical.map((dir) =>
+        h_flex().gap(9).px(8).py(3).rounded(5).items_center()
+          .child(div().size(19).flex_none().flex().items_center().justify_center().rounded(4).bg(t.background)
+            .text_color(t.dim).text_size(12).child("↶"))
+          .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(dir))))));
+  }
+
   renderPanel() {
     const t = palette();
     const data = /** @type {Snapshot} */ (shared(STORE));
     const query = this.search.value();
-    const { buckets, counts, queues, repos } = board(data, this.repo, query, liveHelpers());
+    const { buckets, counts, queues, repos, features, grouped } = board(data, this.repo, query, liveHelpers());
     /** @param {string} id @param {string} text @param {Click} action */
     const icon = (id, text, action) => div().id(id).px(7).h(23).flex_none().flex().items_center().justify_center()
       .text_size(11).rounded(4).cursor_pointer().bg(t.raised).text_color(t.foreground).hover((s) => s.bg(t.hover))
@@ -281,21 +332,28 @@ export default class Factory extends View {
         if (!queues.length && filter !== key) return [];
         return [sectionHead(key, counts.queue), ...(queues.length ? queues.map(queue) : [div().px(8).pb(4).text_size(10).text_color(t.dim).child("No queues.")])];
       }
-      const rows = buckets[key];
-      if (key === "running" && counts.running > rows.length) {
+      // Full buckets keep every grouped run for station counters and the filtered view.
+      const full = buckets[key];
+      const rows = filter ? full : full.filter((r) => !grouped.has(r.dir));
+      if (key === "running" && counts.running > full.length) {
         return [sectionHead(key, counts.running), ...rows.map((r) => this.row(r, t)),
-          div().px(8).py(4).text_size(11).text_color(t.muted).child((counts.running - rows.length) + " slots reserved by the scheduler")];
+          div().px(8).py(4).text_size(11).text_color(t.muted).child((counts.running - full.length) + " slots reserved by the scheduler")];
       }
       if (!rows.length && filter !== key) return [];
-      return [sectionHead(key, rows.length), ...(rows.length ? rows.map((r) => this.row(r, t)) : [div().px(8).pb(4).text_size(10).text_color(t.dim).child("Nothing in this station.")])];
+      return [sectionHead(key, counts[key]), ...(rows.length ? rows.map((r) => this.row(r, t)) : [div().px(8).pb(4).text_size(10).text_color(t.dim).child("Nothing in this station.")])];
     };
+    const stationsBody = (filter ? [filter] : STATIONS).flatMap(section);
+    const noMatch = !queues.length && !Object.values(counts).some(Boolean);
+    const showFeatures = !filter && features.length > 0;
     const body = !data
       ? div().p(10).text_size(11).text_color(t.muted).child("Loading runs…")
-      : !repos.size
-        ? div().p(10).text_size(11).text_color(t.muted).child("No runs in the last 48 hours. Queue one: agent-queue add \"<task>\"")
-        : !queues.length && !Object.values(counts).some(Boolean)
-          ? div().p(10).text_size(11).text_color(t.muted).child("No runs or queues match.")
-          : v_flex().gap(1).children((filter ? [filter] : STATIONS).flatMap(section));
+      : showFeatures
+        ? v_flex().gap(1).children([...this.featuresSection(features, t), ...(noMatch ? [] : stationsBody)])
+        : !repos.size
+          ? div().p(10).text_size(11).text_color(t.muted).child("No runs in the last 48 hours. Queue one: agent-queue add \"<task>\"")
+          : noMatch
+            ? div().p(10).text_size(11).text_color(t.muted).child("No runs or queues match.")
+            : v_flex().gap(1).children(stationsBody);
     const last = data?.at ? new Date(data.at) : null;
     const clock = last ? [last.getHours(), last.getMinutes()].map(twoDigits).join(":") : "";
     /** @type {Click} */

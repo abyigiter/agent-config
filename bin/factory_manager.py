@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import factory_dispatch
+import factory_feature
 import factory_queue as queue
 from factory_state import board_snapshot, connect, live
 
@@ -96,6 +97,8 @@ def overview():
             continue
         paused = " [paused]" if snap["paused"] else ""
         print(f"{root.name}\t{', '.join(map(str, paths)) or '(no checkout)'}{paused}")
+        for feature in snap.get("features", []):
+            print(f"  feature {feature['name']}  {len(feature['inbox'])} pending  {', '.join(feature['refs'])}")
         for item, job in sorted(snap["jobs"].items(), reverse=True):
             detail = job.get("dependency_reason") or ""
             print(f"  {item}  {job['state']}  {job['task'][:80]}  {detail}".rstrip())
@@ -105,6 +108,9 @@ def main():
     parser = argparse.ArgumentParser(prog="agent-queue manager")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list").add_argument("repo", nargs="?")
+    feature = sub.add_parser("feature")
+    feature.add_argument("repo")
+    feature.add_argument("args", nargs=argparse.REMAINDER)
     assign = sub.add_parser("assign")
     assign.add_argument("repo")
     assign.add_argument("task")
@@ -123,6 +129,9 @@ def main():
     if args.command == "list" and args.repo is None:
         return overview()
     checkout, root = resolve(args.repo)
+    if args.command == "feature":
+        os.chdir(checkout)
+        return factory_feature.main(root, args.args, manager=True)
     if args.command == "list":
         if root.is_dir():
             queue.main(root, "list")
@@ -145,6 +154,12 @@ def main():
             raise ValueError(f"job {args.job} is {jobs[args.job]['state']}, not pending")
     if re.match(r"^[/\$](cr|code-review|review|council-review)(?:\s|$)", task.lstrip(), re.I):
         raise ValueError("run review commands directly in the target repository")
+
+    if args.command == "assign":
+        routed = factory_feature.route(root, checkout, task, args.flow)
+        if routed:
+            print(f"{root.name} feature {routed['feature']} inbox #{routed['id']} queued")
+            return
 
     item = None
 

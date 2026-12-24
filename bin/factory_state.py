@@ -688,7 +688,9 @@ def board_snapshot(root):
         if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
             meta = {row["item"]: dict(row) for row in db.execute("SELECT * FROM job_meta")}
             budgets = {row["dir"]: dict(row) for row in db.execute("SELECT * FROM budgets")}
-        return {"runs": runs, "jobs": jobs, "repo": repo, "paused": paused, "meta": meta, "budgets": budgets}
+        import factory_feature
+        return {"runs": runs, "jobs": jobs, "repo": repo, "paused": paused, "meta": meta, "budgets": budgets,
+                "features": factory_feature.snapshot(db, runs)}
     finally:
         db.close()
 
@@ -779,6 +781,9 @@ def update_run(db, directory, changes, *, create=False, admitted=False, retiring
     if not create and not admitted and all(fields.get(k) == v for k, v in changes.items()):
         return
     fields.update(changes)
+    if not create and ("pr" in changes or "branch" in changes):
+        import factory_feature
+        factory_feature.validate_run(db, directory, fields)
     if create:
         db.execute("INSERT INTO runs VALUES(?,?,?)", (directory, json.dumps(fields), time.time()))
     else:
@@ -1065,12 +1070,19 @@ def main(root, cmd, *args):
             changes["paths"] = json.dumps(meta["paths"])
         admission_meta = {"paths": json.dumps(meta["paths"])} if meta["paths"] else None
         budget_meta = {k: meta[k] for k in ("max_seconds", "max_retries", "max_reviews", "max_usd")}
+        binding = None
+        if changes.get("terminal"):
+            import factory_feature
+            binding = factory_feature.candidate(root)
         blocked = None
         with admission(root) as (db, limits, siblings):
             dirty = abandon_stale(db)
             run_admission(limits, siblings, db, provider, admission_meta)
+            feature = factory_feature.automatic(db, binding, changes) if binding else None
             directory = allocate_run_dir(root, workflow, slug)
             update_run(db, directory, changes, create=True)
+            if feature:
+                db.execute("INSERT INTO feature_runs VALUES(?,?)", (directory, feature))
             bind_budget(db, directory, defaults=limits.get("default_budget"), meta=budget_meta)
             blocked = start_direct_budget(db, directory)
             if blocked:

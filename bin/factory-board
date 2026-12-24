@@ -7,6 +7,7 @@ import os, sys, json, time, subprocess, sqlite3, fcntl, re
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+import factory_feature
 from factory_state import (PROVIDER_DEFAULT, board_snapshot, check_directory, defer_reason,
                            running_capacity, running_declarations, shared_limits, stale_direct_run)
 
@@ -159,9 +160,15 @@ def budget_view(budget, meta):
     return view or None
 
 queues = []
+features = []
 runs = []
 for root, snap in snapshots.items():
     repo = root.name
+    linked_features = {}
+    if not selected and not target:
+        for group in snap.get("features", []):
+            features.append(factory_feature.public(group, repo, board=True))
+            linked_features.update({d: group["id"] for d in group["runs"]})
     jobs = snap["jobs"]
     meta = snap["meta"]
     paused = snap["paused"]
@@ -201,7 +208,7 @@ for root, snap in snapshots.items():
         elif target:
             if s.get("pr", "").split("#")[0].rstrip("/").lower() != sys.argv[2].rstrip("/").lower():
                 continue
-        elif mtime < since and not monitored:
+        elif mtime < since and not monitored and d not in linked_features:
             continue
         st = "stale" if stale_direct_run(d, s, mtime, items) else s.get("status", "?")
         revision = s.get("steward_rev") or "0"
@@ -212,7 +219,7 @@ for root, snap in snapshots.items():
         except (ValueError, TypeError):
             pr_status = None
         runs.append({
-            "dir": d, "repo": repo,
+            "dir": d, "repo": repo, "feature": linked_features.get(d),
             "workflow": s.get("workflow", "?"), "task": s.get("task", ""), "status": st,
             "step": s.get("step", ""), "tier": s.get("tier", ""), "round": s.get("round", ""),
             "replan": s.get("replan", ""), "pr": s.get("pr", ""), "worktree": s.get("worktree", ""),
@@ -234,4 +241,4 @@ for root, snap in snapshots.items():
         if selected:
             runs[-1]["detail"] = run_detail(root, d, s, suffix)
 runs.sort(key=lambda r: -r["touched"])
-json.dump({"runs": runs, "queues": [] if selected or target else queues}, sys.stdout)
+json.dump({"runs": runs, "queues": [] if selected or target else queues, "features": features}, sys.stdout)

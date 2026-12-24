@@ -31,6 +31,12 @@ Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, th
 - Headless (`AGENT_RUN=1`, set by `agent-run`): nobody can answer. Where a workflow would ask or grill me, write the question to `<dir>/report.md`, set `status=blocked` and stop. If `<dir>/answer.md` exists (written by `agent-queue answer`), it is my answer to that question: use it and go on from `step`. Ship opens a ready PR, never a draft, same as an interactive run.
 - Learned: `agent-state learn "<line>"` appends a dated line to `memory.md` (skips duplicates, max 240 chars).
 
+## Feature inbox
+
+In a main interactive Herdr chat, after admission and before handing back a completed step or closing a run, check `agent-queue feature pull` from the repo. Skip this in helpers, queued or headless runs and the global manager. Empty output means this chat owns no feature. A bound chat gets its oldest outstanding follow-up and the count. Never treat a queued message as approval for posting, merging, deletion or a new scope.
+
+Only take a follow-up at a safe boundary. Keep unrelated changes out of the current branch. A separate change goes through the normal workflow and admission in this same chat. Include the item ID in the handoff. After verifying completion, run `agent-queue feature ack "<name>" <id>` and pull again. Leave blocked, incomplete or interrupted items outstanding. The same item returning on another pull is a reminder, not a second assignment.
+
 ## Running a role
 
 `hc-agent` charges a review before each reviewer launch and a retry before each worker launch after the first. If a task budget blocks a launch, stop the workflow as blocked. Do not escalate or start another backend. Waiting for the same helper is free.

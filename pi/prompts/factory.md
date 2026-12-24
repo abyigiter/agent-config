@@ -1,4 +1,4 @@
 ---
-description: "Assign and monitor work across local repositories in one Herdr chat."
+description: "Bind or recover a Herdr feature chat, check its inbox, or coordinate work across repos."
 ---
 Follow `~/.claude/commands/factory.md`, reading `$ARGUMENTS` there as: $@
