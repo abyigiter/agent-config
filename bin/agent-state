@@ -10,7 +10,8 @@
 #   agent-state memory                     path of memory.md (created with a header)
 #   agent-state learn "<line>"             append "- <date>: <line>" to memory.md; skips duplicates; max 240 chars
 #   agent-state run <workflow> "<task>"    create a run dir (state.md, start-status.txt) and print it; records the
-#                                          Herdr terminal (terminal=) when started in one;
+#                                          Herdr terminal (terminal=) when started in one. A verified chat
+#                                          auto-binds its feature unless FACTORY_AUTO_BIND=0 is set;
 #                                          with AGENT_STATE_RUN set (agent-run) print that run dir instead;
 #                                          also marks this repo's runs untouched for 24h as status: abandoned
 #   agent-state find <workflow> "<task>"   print the newest unfinished run of this task from the last 7 days, if any
@@ -152,7 +153,7 @@ new_run() {
     if (( rc )); then rmdir "$d" 2>/dev/null || true; exit $rc; fi
   else
     # Direct creation admits through shared limits and binds a budget before the dir exists.
-    d="$(store "$r" start "$wf" "${task[1,200]}" "$(slugify "$task")" "$(direct_provider)" "$@" -- \
+    d="$(store "$r" start "$wf" "$task" "$(slugify "$task")" "$(direct_provider)" "$@" -- \
       "repo=${r:t}" \
       "branch=$(git branch --show-current 2>/dev/null || true)" \
       "worktree=$(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")" \

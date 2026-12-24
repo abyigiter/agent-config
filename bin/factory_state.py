@@ -1073,7 +1073,7 @@ def main(root, cmd, *args):
         binding = None
         if changes.get("terminal"):
             import factory_feature
-            binding = factory_feature.candidate(root)
+            binding = factory_feature.candidate(root, changes, task)
         blocked = None
         with admission(root) as (db, limits, siblings):
             dirty = abandon_stale(db)
@@ -1098,7 +1098,7 @@ def main(root, cmd, *args):
     directory, *pairs = args
     changes = _parse_pairs(pairs)
     if cmd == "set":
-        if {"provider", "paths", "budget_block"} & changes.keys():
+        if {"provider", "paths", "budget_block", "feature_refs", "feature_prs"} & changes.keys():
             raise ValueError("cannot set scheduler-owned fields")
         with pr_lock(directory) if ("pr" in changes or "steward_rev" in changes) else nullcontext():
             if changes.get("status") != "running":

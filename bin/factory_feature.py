@@ -143,10 +143,18 @@ def reference(kind, value, origin):
     return f"{kind} #{value.lstrip('#')}"
 
 
+def run_prs(fields):
+    return [pr for pr in (fields.get("pr"), fields.get("steward_first_pr"),
+                          *json.loads(fields.get("feature_prs", "[]"))) if pr]
+
+
 def run_refs(fields, repo):
-    for key in ("branch", "pr", "steward_first_pr"):
-        if fields.get(key) and fields[key] not in ("main", "master", "HEAD"):
-            yield reference("branch" if key == "branch" else "pr", fields[key], repo)
+    yield from json.loads(fields.get("feature_refs", "[]"))
+    branch = fields.get("branch")
+    if branch and branch not in ("main", "master", "HEAD"):
+        yield reference("branch", branch, repo)
+    for pr in run_prs(fields):
+        yield reference("pr", pr, repo)
 
 
 def pr_url(value):
@@ -171,8 +179,7 @@ def snapshot(db, runs):
     for directory, fid in db.execute("SELECT dir,feature FROM feature_runs"):
         group = groups[fid]
         group["runs"].append(directory)
-        for key in ("pr", "steward_first_pr"):
-            pr = runs[directory][0].get(key) or ""
+        for pr in run_prs(runs[directory][0]):
             if pr.startswith("https://"):
                 group["prs"].append(pr_url(pr))
         for ref in run_refs(runs[directory][0], group["origin"]):
@@ -196,17 +203,42 @@ def public(group, repo, board=False):
     return data
 
 
-def candidate(root):
+def task_refs(task, origin, workflow=""):
+    """Recognize local references without turning path fragments into issues."""
+    refs = []
+    for slug, path, number in re.findall(r"https://([\w.:-]+/[\w.-]+/[\w.-]+)/(pull|issues)/([1-9]\d*)\b", task):
+        if slug.lower() == origin:
+            refs.append(("pr" if path == "pull" else "issue") + " #" + number)
+    for marker, word in re.findall(r"\bbranch([:=]?)\s+(\S+)", task, re.I):
+        branch = word.strip("(),.;:`'\"")
+        # An ordinary noun after “branch” is not a declaration (e.g. branch protection).
+        if not marker and word[0] not in "`'\"" and not re.search(r"[/._+\d-]", branch):
+            continue
+        if branch not in ("main", "master", "HEAD") and re.fullmatch(r"[\w][\w.+/#-]*", branch):
+            refs.append("branch " + branch)
+    text = re.sub(r"\S*/\S+", " ", task)
+    default = "pr" if workflow in ("cr", "council-review", "fix-pr-reviews", "fix-pr-comments") else "issue"
+    for label, number, bare in re.findall(r"\b(pr|issue|epic)\s+#?([1-9]\d*)\b|(?<![^\s(,:`])#([1-9]\d*)\b", text, re.I):
+        refs.append(f"{label.lower() or default} #{number or bare}")
+    if default == "pr":
+        target = re.fullmatch(r"(?:(?:low|medium|high|xhigh)\s+)?([1-9]\d*)(?:\s+(?:comment|nopush|resume))*",
+                              task.strip(), re.I)
+        if target:
+            refs.append("pr #" + target[1])
+    return list(dict.fromkeys(refs))
+
+
+def branch_tokens(task):
+    # Bare paths are evidence against known branches, never new branch declarations.
+    tokens = [word for word in task.split() if "/" in word]
+    tokens.extend(re.findall(r"\bbranch\s+(\w+)[.,;)]?\s*$", task, re.I))
+    return {word.strip("(),.;:`'\"") for word in tokens}
+
+
+def candidate(root, fields, task):
     """Probe Herdr before acquiring the cross-repository admission lock."""
-    from factory_state import connect
-    db = connect(root, readonly=True)
-    if db is None:
+    if os.getenv("FACTORY_AUTO_BIND") == "0":
         return
-    try:
-        if not exists(db):
-            return
-    finally:
-        db.close()
     from factory_queue import common_dir
     try:
         checkout = common_dir(".")
@@ -214,7 +246,10 @@ def candidate(root):
         return
     owner = session(checkout, required=False)
     if owner:
-        return checkout, owner
+        from factory_manager import validate
+        validate(Path(fields["worktree"]), root)
+        origin = origin_slug(checkout)
+        return checkout, owner, origin, task_refs(task, origin, fields["workflow"]), branch_tokens(task)
 
 
 def validate_run(db, directory, fields):
@@ -228,8 +263,9 @@ def validate_run(db, directory, fields):
         group = next(g for g in groups if g["id"] == row[0])
         check_refs(groups, row[0], fields, group["origin"])
         previous = runs[directory][0].get("pr")
-        if previous and previous != fields.get("pr"):
-            save_ref(db, row[0], reference("pr", previous, group["origin"]), previous)
+        # Run history must follow a corrected link. Only explicit links belong to the feature.
+        if previous and previous not in run_prs(fields):
+            fields["feature_prs"] = json.dumps([*json.loads(fields.get("feature_prs", "[]")), previous])
 
 
 def save_ref(db, fid, ref, value):
@@ -250,19 +286,52 @@ def check_refs(groups, fid, fields, repo):
         raise ValueError("run reference already belongs to " + other["name"])
 
 
+def create_feature(db, name, checkout, owner, origin, refs):
+    from factory_queue import bind_checkout
+    bind_checkout(db)
+    db.execute("UPDATE checkout SET path=? WHERE path=''", (str(Path(checkout).parent),))
+    if not exists(db):
+        initialize(db)
+    fid = uuid.uuid4().hex
+    db.execute("INSERT INTO features VALUES(?,?,?,?,1,?,'[]',?)",
+               (fid, name, checkout, owner, json.dumps(refs), origin))
+    return fid
+
+
 def automatic(db, binding, fields):
     from factory_state import read_snapshot
+    checkout, owner, origin, refs, branches = binding
     groups = snapshot(db, read_snapshot(db)[0])
-    for group in groups:
-        if (group["checkout"], group["owner"]) == binding:
-            check_refs(groups, group["id"], fields, group["origin"])
-            return group["id"]
+    if any(g["checkout"] != checkout or g["origin"] != origin for g in groups):
+        raise ValueError("feature checkout or origin has changed")
+    current = next((g for g in groups if g["owner"] == owner), None)
+    if refs:
+        fields["feature_refs"] = json.dumps(refs)
+    keys = {ref.split(" ", 1)[1] for ref in run_refs(fields, origin)}
+    matched = matches(groups, keys | branches)
+    if matched and matched is not current:
+        raise ValueError(f"work already belongs to {matched['name']}. Use its chat or feature recover "
+                         f"{matched['name']!r}. Set FACTORY_AUTO_BIND=0 for an independent run")
+    if current:
+        return current["id"]
+    name = " ".join(fields["task"].split())[:80].strip()
+    words = re.findall(r"\w+", name.lower())
+    continuation = re.match(r"^(?:please )?(?:continue|resume|pick up|keep going|try again|do (?:it|that))\b",
+                            " ".join(words))
+    if not refs and (len(words) < 2 or continuation):
+        return
+    if not name or name.startswith("-"):
+        return
+    if any(g["name"] == name for g in groups):
+        raise ValueError(f"feature {name!r} already exists. Use feature recover or choose a distinct task")
+    return create_feature(db, name, checkout, owner, origin, [])
 
 
 def matches(groups, refs):
     found = [g for g in groups if any(r.split(" ", 1)[1] in refs for r in g["refs"])]
     if len(found) > 1:
-        raise ValueError("ambiguous feature references: " + ", ".join(g["name"] for g in found))
+        names = ", ".join(g["name"] for g in found)
+        raise ValueError(f"ambiguous feature references: {names}. Choose one feature chat or use feature recover")
     return found[0] if found else None
 
 
@@ -288,19 +357,11 @@ def route(root, checkout, task, flags):
     with db:
         db.execute("BEGIN IMMEDIATE")
         groups = snapshot(db, read_snapshot(db)[0])
-        branches = re.findall(r"\bbranch\s+(\S+)", task, re.I)
-        text = re.sub(r"\bbranch\s+\S+|\S*/\S+", " ", task, flags=re.I)
-        refs = set(re.findall(r"(?<![^\s(,:`])#[1-9]\d*\b", text))
-        refs.update("#" + n for n in re.findall(r"\b(?:PR|issue|epic)\s+([1-9]\d*)\b", text, re.I))
         origin = origin_slug(common_dir(checkout))
         if any(g["origin"] != origin for g in groups):
             raise ValueError("feature checkout origin has changed")
-        for slug, number in re.findall(r"https://([\w.:-]+/[\w.-]+/[\w.-]+)/(?:pull|issues)/(\d+)\b", task):
-            if slug.lower() == origin:
-                refs.add("#" + number)
-        refs.update(word.strip("(),.;:`") for word in task.split() if "/" in word)
-        refs.update(word.strip("(),.;:`") for word in branches)
-        group = matches(groups, refs)
+        refs = {ref.split(" ", 1)[1] for ref in task_refs(task, origin)}
+        group = matches(groups, refs | branch_tokens(task))
         if group:
             if group["checkout"] != common_dir(checkout):
                 raise ValueError("feature belongs to a different checkout")
@@ -317,6 +378,8 @@ def recovery(root, group, runs):
         record = {k: fields[k] for k in ("task", "status", "step", "branch", "worktree", "pr", "pr_outcome",
                                           "budget_block", "steward", "steward_first_pr", "plan") if fields.get(k)}
         record["dir"] = directory
+        if fields.get("feature_prs"):
+            record["previous_prs"] = json.loads(fields["feature_prs"])
         check_directory(root, directory)
         if len(history) < 5:
             for name in ("decisions", "report"):
@@ -334,11 +397,28 @@ def recovery(root, group, runs):
     return history
 
 
+def suggested_runs(group, groups, runs):
+    linked = {d for g in groups for d in g["runs"]}
+    wanted = {ref.split(" ", 1)[1] for ref in group["refs"]}
+    suggestions = []
+    for directory, (fields, _) in runs.items():
+        if directory in linked:
+            continue
+        try:
+            refs = list(run_refs(fields, group["origin"]))
+            refs.extend(task_refs(fields.get("task", ""), group["origin"], fields.get("workflow")))
+        except ValueError:
+            continue
+        if wanted.intersection(ref.split(" ", 1)[1] for ref in refs):
+            suggestions.append(directory)
+    return sorted(suggestions, key=lambda d: runs[d][1], reverse=True)
+
+
 def parse(argv):
     parser = argparse.ArgumentParser(prog="agent-queue feature")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
-    for cmd in ("bind", "link", "resolve", "send", "pull", "ack", "show", "recover", "rebind", "release"):
+    for cmd in ("bind", "link", "unlink", "rename", "resolve", "send", "pull", "ack", "show", "recover", "rebind", "release"):
         p = sub.add_parser(cmd)
         if cmd == "pull":
             p.add_argument("name", nargs="?")
@@ -346,8 +426,10 @@ def parse(argv):
             p.add_argument("name")
         if cmd == "bind":
             p.add_argument("--epic")
-        if cmd in ("link", "resolve"):
-            p.add_argument("kind", choices=["epic", "issue", "pr", "branch", "run"])
+        if cmd == "rename":
+            p.add_argument("new_name")
+        if cmd in ("link", "unlink", "resolve"):
+            p.add_argument("kind", choices=["run"] if cmd == "unlink" else ["epic", "issue", "pr", "branch", "run"])
             p.add_argument("value")
         if cmd == "send":
             p.add_argument("task")
@@ -365,7 +447,7 @@ def operation(db, root, checkout, a):
     groups = [g for g in groups if g["checkout"] == checkout]
     if a.cmd == "list":
         return [public(g, root.name) for g in groups]
-    if a.cmd in ("link", "resolve"):
+    if a.cmd in ("link", "unlink", "resolve"):
         if a.kind == "run":
             directory = str(root / "runs" / a.value)
             if directory not in runs:
@@ -390,13 +472,9 @@ def operation(db, root, checkout, a):
         if refs and matches(groups, {refs[0].split()[1]}):
             raise ValueError("epic already linked")
         owner = session(checkout)
-        from factory_queue import bind_checkout
-        bind_checkout(db)
-        db.execute("UPDATE checkout SET path=? WHERE path=''", (str(Path(checkout).parent),))
         if any(g["owner"] == owner for g in groups):
             raise ValueError("this session already owns a feature")
-        db.execute("INSERT INTO features VALUES(?,?,?,?,1,?,'[]',?)",
-                   (uuid.uuid4().hex, a.name, checkout, owner, json.dumps(refs), origin))
+        create_feature(db, a.name, checkout, owner, origin, refs)
         group = next(g for g in snapshot(db, runs) if g["name"] == a.name)
         return public(group, root.name)
 
@@ -418,6 +496,7 @@ def operation(db, root, checkout, a):
         group.update(owner=owner, generation=group["generation"] + 1)
     if a.cmd in ("show", "recover", "rebind"):
         data = public(group, root.name)
+        data["suggested_runs"] = suggested_runs(group, groups, runs)
         data["completed"] = [dict(r) for r in db.execute(
             "SELECT id,completed FROM feature_inbox WHERE feature=? AND completed IS NOT NULL ORDER BY id DESC LIMIT 20",
             (fid,))]
@@ -427,6 +506,17 @@ def operation(db, root, checkout, a):
 
     if group["owner"] != session(checkout):
         raise ValueError("only the verified feature owner can do this")
+    if a.cmd == "rename":
+        name = a.new_name.strip()
+        if not name or name.startswith("-") or any(g["name"] == name for g in groups):
+            raise ValueError("choose a new feature name")
+        db.execute("UPDATE features SET name=? WHERE id=?", (name, fid))
+        return public(dict(group, name=name), root.name)
+    if a.cmd == "unlink":
+        if directory not in group["runs"]:
+            raise ValueError("run does not belong to this feature")
+        db.execute("DELETE FROM feature_runs WHERE dir=? AND feature=?", (directory, fid))
+        return dict(feature=a.name, unlinked=directory)
     if a.cmd == "release":
         db.execute("UPDATE features SET owner=NULL,generation=generation+1 WHERE id=?", (fid,))
         return dict(feature=a.name, generation=group["generation"] + 1, owner="offline")

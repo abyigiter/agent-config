@@ -33,6 +33,10 @@ Every workflow keeps its files outside the repo, in `~/.agents/repos/<key>/`, th
 
 ## Feature inbox
 
+For a branch-only task, quote a plain branch name in the task (for example, `Fix branch "release"`). A bare word after “branch” can be ordinary prose.
+
+Start the first workflow with a descriptive task and the exact local issue, epic or PR when known. Factory binds the feature to the verified main chat during admission. Subsequent workflows in this chat share that feature. Use `FACTORY_AUTO_BIND=0` on `agent-state run` only for an explicitly independent run. If ownership conflicts, surface the matching feature and use its chat or the recovery flow. Never bypass the conflict by retrying with binding disabled. For older work inspect `agent-queue feature show "<name>"` and confirm suggested runs before linking.
+
 In a main interactive Herdr chat, after admission and before handing back a completed step or closing a run, check `agent-queue feature pull` from the repo. Skip this in helpers, queued or headless runs and the global manager. Empty output means this chat owns no feature. A bound chat gets its oldest outstanding follow-up and the count. Never treat a queued message as approval for posting, merging, deletion or a new scope.
 
 Only take a follow-up at a safe boundary. Keep unrelated changes out of the current branch. A separate change goes through the normal workflow and admission in this same chat. Include the item ID in the handoff. After verifying completion, run `agent-queue feature ack "<name>" <id>` and pull again. Leave blocked, incomplete or interrupted items outstanding. The same item returning on another pull is a reminder, not a second assignment.

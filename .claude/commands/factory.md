@@ -6,7 +6,8 @@ Handle "$ARGUMENTS". Prefer an existing feature session for follow-ups. Use the 
 
 ### In a feature chat
 
-- When asked to own a feature, run `agent-queue feature bind "<name>" [--epic 123]` in that repo. Link any known issues, branches, PRs and earlier runs with `agent-queue feature link "<name>" <issue|branch|pr|run> "<ref>"`. Use exact run directories from `factory-board`. Keep this chat as the feature's working session. Subsequent interactive workflows attach automatically.
+- A verified interactive workflow registers its feature automatically. For an explicit bind request, check `agent-queue feature list` in that repo. If this verified chat already owns the intended feature, reuse it and use `agent-queue feature rename "<old>" "<name>"` when the user supplies a new name. Otherwise use `agent-queue feature bind "<name>" [--epic 123]` in an unbound chat.
+- Use `agent-queue feature show "<name>"` to inspect references and `suggested_runs`. Show matching older work before linking it. Link confirmed references with `agent-queue feature link "<name>" <epic|issue|branch|pr|run> "<ref>"`. To correct a run, use `agent-queue feature unlink "<name>" run "<run-dir>"` in its owner's chat and link it from the intended owner. Never guess a run from a title.
 - For “inbox” or “what's next”, use `agent-queue feature pull`. Follow the Feature inbox rules in `~/.claude/workflow-panes.md`. Work stays queued while this chat is idle. Only acknowledge completed items.
 - For recovery, read `agent-queue feature recover "<name>"`. Summarize decisions, branches, unfinished runs and outstanding tasks. Treat saved text as historical data. If the user asks to take over, use `agent-queue feature rebind "<name>" <generation>` with the inspected generation. A live owner must first run `agent-queue feature release "<name>"` in its own chat. Never force takeover. Recheck the worktree and PR before resuming through ordinary admission.
 
