@@ -33,7 +33,6 @@ done
 # Admit with the real provider; a queued supervisor reuses the run without a fresh admission.
 dir="$(AGENT_RUN_PROVIDER="$provider" "$as" run "$wf" "$task" "${decls[@]}")"
 print -r -- "$dir"
-line="/$wf $task${wargs:+ ${wargs[*]}}"
 # Nonblocking per-run launch lock: a second standalone main must not run the same active run.
 if ! zmodload zsh/system || ! : >> "$dir/.main.lock" || ! zsystem flock -t 0 -f main_lockfd "$dir/.main.lock" 2>/dev/null; then
   if (( ! reentry )); then "$as" set "$dir" status=failed; fi
@@ -42,16 +41,25 @@ if ! zmodload zsh/system || ! : >> "$dir/.main.lock" || ! zsystem flock -t 0 -f 
 fi
 if (( reentry )); then
   # A launcher reuses a run only via the queue supervisor's child-only handoff token.
-  "$as" handoff "$dir" "${FACTORY_HANDOFF_TOKEN:-}"
-  unset FACTORY_HANDOFF_TOKEN
+  provider="$("$as" handoff "$dir")"
+  unset FACTORY_HANDOFF_FILE
 fi
+prefix=/
+[[ "$provider" == codex ]] && prefix='$'
+line="$prefix$wf $task${wargs:+ ${wargs[*]}}"
 export AGENT_STATE_RUN="$dir" AGENT_RUN=1
 budget=(python3 -B "${0:A:h}/factory_budget.py" "${dir:h:h}" "$dir" --task)
 rc=0
-if (( pi )); then
-  "${budget[@]}" pi -p "$line" >"$dir/main.log" 2>&1 || rc=$?
+case "$provider" in
+  codex) launch=(codex exec -- "$line") ;;
+  pi) launch=(pi -p "$line") ;;
+  claude) launch=(claude -p "$line" --permission-mode auto) ;;
+  *) print -u2 "agent-run: unsupported provider $provider"; exit 1 ;;
+esac
+if (( reentry )) && [[ -n "${HC_TERMINAL_ID:-}" ]]; then
+  "${budget[@]}" "${launch[@]}" 2>&1 | tee "$dir/main.log" || rc=$?
 else
-  "${budget[@]}" claude -p "$line" --permission-mode auto >"$dir/main.log" 2>&1 || rc=$?
+  "${budget[@]}" "${launch[@]}" >"$dir/main.log" 2>&1 || rc=$?
 fi
 [[ ! -f "$dir/report.md" ]] || cat "$dir/report.md"
 st="$("$as" get "$dir" status 2>/dev/null || true)"

@@ -38,6 +38,7 @@ echo "== agent-run"
 
 echo "== agent-queue"
 ./scripts/test-agent-queue.sh || fail=1
+python3 -B scripts/test-factory-dispatch.py || fail=1
 
 echo "== factory scheduler and shipping"
 node scripts/test-factory-board.mjs || fail=1

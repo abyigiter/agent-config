@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
     base = home / "state"
     env = dict(os.environ, HOME=str(home), AGENT_STATE_DIR=str(base),
                PATH=f"{home}:{Path.cwd()}/bin:{os.environ['PATH']}")
-    for key in ("AGENT_STATE_RUN", "HC_TERMINAL_ID", "PI_HERDR_ACCOUNT", "FACTORY_CLAIM"):
+    for key in ("AGENT_STATE_RUN", "HC_TERMINAL_ID", "HC_AGENT_MAIN", "CODEX_THREAD_ID", "PI_HERDR_ACCOUNT", "FACTORY_CLAIM"):
         env.pop(key, None)
 
     def run(repo, *cmd):
@@ -104,16 +104,19 @@ with tempfile.TemporaryDirectory() as tmp:
     print("ok   concurrent v1 upgrade preserves active leases and event history")
 
     # Keep the main runner's two modes on the same fake backend and isolated state base.
-    fake = home / "claude"
+    (home / "herdr-app").write_text("#!/bin/sh\necho '{}'\n")
+    (home / "herdr-app").chmod(0o755)
+    (home / "claude").write_text("#!/bin/sh\nexit 99\n")
+    (home / "claude").chmod(0o755)
+    fake = home / "codex"
     fake.write_text("""#!/bin/sh
 echo "$*" >> "$HOME/launches"
 case "$*" in
-    *active-tab*)
+    *active-helper*)
         trap "" TERM
         sleep 30 &
-        echo "$$ $!" > "$HOME/tab-pids"
+        echo "$$ $!" > "$HOME/helper-pids"
         agent-state set "$AGENT_STATE_RUN" status=done
-        touch "$HOME/tab-done"
         wait ;;
     *slow*) exec sleep 30 ;;
     *question*) agent-state set "$AGENT_STATE_RUN" status=blocked ;;
@@ -127,29 +130,32 @@ esac
         run(repo, "git", "init", "-q", "-b", "main")
         if mode == "herdr":
             env["HC_TERMINAL_ID"] = "fake-parent"
-            app = home/"herdr-app"
+            (home/"fake-parent").touch()
+            app = home/"hc"
             app.write_text("""#!/usr/bin/env python3
-import json, subprocess, sys, time
+import json, os, subprocess, sys, uuid
 from pathlib import Path
-argv = json.loads(sys.argv[sys.argv.index("--argv")+1])
-assert argv[:2] == ["zsh","-lc"]
-argv[1] = "-c"  # keep the fixture PATH and avoid the user's login scripts
-if "active-tab" in argv[5]:
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(300):
-        if (Path.home()/"tab-done").exists():
-            break
-        time.sleep(.01)
+args = sys.argv[1:]
+if args[0] == "get":
+    if not (Path.home()/args[1]).exists(): sys.exit(1)
+    print(json.dumps({"state": "live"}))
 else:
-    subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True, timeout=8)
-print(json.dumps({"terminal":"fake-child"}))
+    assert args[0] == "run" and "--bg" in args and "--rm" in args and "--no-notify" in args
+    assert args[args.index("--parent")+1] == "fake-parent" and "--outlive-parent" not in args
+    address = "t" + uuid.uuid4().hex
+    (Path.home()/address).touch()
+    with (Path.home()/"helper-output").open("a") as out:
+        cmd = ["sh", "-c", '"$@"; mv "$HOME/$HC_TERMINAL_ID" "$HOME/exited"', "_", *args[args.index("--")+1:]]
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                         cwd=args[args.index("--cwd")+1], env=dict(os.environ, HC_TERMINAL_ID=address))
+    print(json.dumps({"address": address}))
 """)
             app.chmod(0o755)
         (home/"launches").write_text("")
         add(repo, "unavailable")
-        add(repo, "money", "--provider", "unknown", "--max-usd", "1")
-        add(repo, "slow", "--provider", "unknown", "--max-seconds", "1")
-        add(repo, "eligible", "--provider", "unknown")
+        add(repo, "money", "--provider", "codex", "--max-usd", "1")
+        add(repo, "slow", "--provider", "codex", "--max-seconds", "1")
+        add(repo, "eligible", "--provider", "codex")
         run(repo, "agent-queue", "run", "-j", "1")
         states = dict(db(repo).execute("SELECT task,state FROM jobs"))
         assert states == dict(unavailable="pending", money="blocked", slow="blocked", eligible="done"), states
@@ -158,17 +164,17 @@ print(json.dumps({"terminal":"fake-child"}))
         assert all("--max" not in s and "--provider" not in s for s in launches)
         print("ok  ", mode, "no USD launch, timeout enforced, later work proceeds")
 
-    add(repo, "active-tab", "--provider", "unknown", "--max-seconds", "60")
+    add(repo, "active-helper", "--provider", "codex", "--max-seconds", "60")
     run(repo, "agent-queue", "run")
-    for pid in (home/"tab-pids").read_text().split():
+    for pid in (home/"helper-pids").read_text().split():
         try:
             os.kill(int(pid), 0)
         except ProcessLookupError:
             continue
-        raise AssertionError("slot released before the main tab stopped")
+        raise AssertionError("slot released before the main helper stopped")
     print("ok   Herdr waits for the main process group after async completion")
 
-    item = add(repo, "detached", "--provider", "unknown", "--max-seconds", "60")
+    item = add(repo, "detached", "--provider", "codex", "--max-seconds", "60")
     token = admit((repo, item)).splitlines()[0]
     env["FACTORY_CLAIM"] = f"{item}:{token}"
     directory = Path(run(repo, "agent-state", "run", "do", "detached"))
@@ -220,7 +226,7 @@ print(json.dumps({"terminal":"fake-child"}))
         assert helper.wait(timeout=2) == 4
     print("ok   completed runs retain capacity until detached helpers stop")
 
-    question = add(repo, "question", "--provider", "unknown", "--max-seconds", "60")
+    question = add(repo, "question", "--provider", "codex", "--max-seconds", "60")
     run(repo, "agent-queue", "run")
     with db(repo) as conn:
         conn.execute("UPDATE budgets SET deadline=1 WHERE dir=(SELECT run FROM jobs WHERE id=?)", (question,))

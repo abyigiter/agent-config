@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { board, canOpenPR, reason } from "../herdr/mods/factory/board.js";
+import { board, canOpenPR, queueParent, reason } from "../herdr/mods/factory/board.js";
+
+const panes = [{ cwd: "/api", terminal: "t1" }, { cwd: "/web", terminal: "t2" }];
+const terminals = [{ address: "t1", state: "live" }, { address: "t2", state: "live", parent: "t1" }];
+assert.equal(queueParent("/api", panes, terminals), "t1");
+assert.equal(queueParent("/web", panes, terminals), undefined);
+assert.equal(queueParent("/api", panes, [{ address: "t1", state: "exited" }]), undefined);
 
 const answer = { repo: "api", status: "blocked", question: "## Blocked\n\nWhich region?\nMore", queue: { state: "blocked", dir: "/api" }, touched: 1 };
 const budget = { ...answer, budget_block: "Review limit reached", touched: 2 };

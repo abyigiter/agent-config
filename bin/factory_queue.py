@@ -4,16 +4,40 @@ import json
 from pathlib import Path
 import secrets
 import sqlite3
+import subprocess
 import sys
 import time
 
 from factory_state import (STATES, abandon_stale, admission, atomic_file, bind_budget, check_directory,
                            connect, defer_reason, event, helpers_active, is_paused, live,
-                           local_runs_jobs, parse_meta, pending_revision, project,
-                           PROVIDER_DEFAULT, read_run, running_capacity, running_declarations,
+                           local_runs_jobs, main_active, parse_meta, pending_revision, pi_provider, project,
+                           PROVIDER_DEFAULT, quota_exhausted, read_run, running_capacity, running_declarations,
                            snapshot, update_run)
 
 TTL = 60
+
+
+def common_dir(checkout):
+    result = subprocess.run(["git", "-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f"cannot verify queue checkout {checkout}")
+    return str(Path(result.stdout.rstrip("\n")).resolve())
+
+
+def bind_checkout(db):
+    # The board path may move between worktrees. Pin the shared Git directory once under BEGIN IMMEDIATE.
+    current = common_dir(".")
+    owner = db.execute("SELECT data FROM events WHERE kind='queue.owner' ORDER BY id LIMIT 1").fetchone()
+    if owner:
+        expected = json.loads(owner[0])["common_dir"]
+    else:
+        previous = db.execute("SELECT path FROM checkout").fetchone()[0]
+        expected = common_dir(previous) if previous else current
+    if current != expected:
+        raise ValueError(f"queue belongs to a different repository: {expected}")
+    if not owner:
+        event(db, "queue.owner", common_dir=current)
 
 
 def move(db, item, state, rc=None, reason=""):
@@ -36,11 +60,12 @@ def claim_item(db, root, item):
     db.execute("UPDATE jobs SET state='running' WHERE id=?", (item,))
     db.execute("INSERT INTO leases VALUES(?,?,?,'claimed','')", (item, token, time.time()))
     event(db, "queue.claimed", row["run"], item)
-    return "\n".join((token, row["task"], row["args"], row["run"]))
+    return token, row["task"], row["args"], row["run"]
 
 
-def admit(root, item):
+def admit(root, item, *, launch=False):
     with admission(root) as (db, limits, siblings):
+        bind_checkout(db)
         if not db.execute("SELECT 1 FROM jobs WHERE id=? AND state='pending'", (item,)).fetchone():
             return ""
         runs, jobs = local_runs_jobs(db)
@@ -49,7 +74,11 @@ def admit(root, item):
         running = running_declarations(runs, jobs, job_meta)
         meta = job_meta.get(item)
         provider = meta["provider"] if meta else PROVIDER_DEFAULT
+        if launch and provider not in ("codex", "claude", "pi"):
+            return f"DEFER unsupported provider {provider!r}"
         reason = defer_reason(limits, running, siblings + per_repo, per_repo, is_paused(db), meta, provider)
+        if not reason and provider == "pi" and quota_exhausted(pi_provider()):
+            reason = "provider quota exhausted"
         if reason:
             return "DEFER " + reason
         claim = claim_item(db, root, item)
@@ -58,11 +87,14 @@ def admit(root, item):
         return claim or ""
 
 
-def recover(db, root):
+def recover(db, root, *, checkout=None, repair=True):
     # Persist the 24-hour abandonment rule before reconciling leases and projecting runs.
     with db:
         db.execute("BEGIN IMMEDIATE")
-        abandon_stale(db)
+        bind_checkout(db)
+        if checkout:
+            db.execute("UPDATE checkout SET path=?", (checkout,))
+        dirty = abandon_stale(db)
     stale = db.execute("""SELECT * FROM leases JOIN jobs ON jobs.id=leases.item
                          WHERE heartbeat <= ?""", (time.time() - TTL,)).fetchall()
     for row in stale:
@@ -80,20 +112,23 @@ def recover(db, root):
                     continue
                 run = db.execute("SELECT fields FROM runs WHERE dir=?", (directory,)).fetchone()
                 status = json.loads(run[0]).get("status") if run else None
-                if helpers_active(directory):
+                if alive or helpers_active(directory) or main_active(directory):
                     continue
                 if status in ("done", "blocked", "failed"):
                     move(db, item, status, {"done": 0, "blocked": 4, "failed": 1}[status], "recovered")
                 elif row["phase"] == "claimed" and (status == "running" or (not directory and row["token"] != "legacy")):
                     move(db, item, "pending", reason="expired before launch")
-                elif not alive:
+                else:
                     # Legacy run creation and binding were separate. Never infer ownership from the task text.
                     reason = "unbound legacy claim" if row["phase"] == "claimed" else "orphaned, execution uncertain"
                     print(f"{item} {reason}, inspect before retrying: {directory or 'no recorded run'}", file=sys.stderr)
                     if status == "running":
                         update_run(db, directory, {"status": "failed"})
+                        dirty.append(directory)
                     move(db, item, "failed", 1, reason)
-    for directory, in db.execute("SELECT dir FROM runs").fetchall():
+    if repair:
+        dirty = [row[0] for row in db.execute("SELECT dir FROM runs")]
+    for directory in dirty:
         if Path(directory).is_dir():
             project(db, root, directory)
 
@@ -133,7 +168,7 @@ def transition(db, root, cmd, item, *args):
         state = {0: "done", 4: "blocked"}.get(rc, "failed")
         if directory and read_run(db, directory)[0].get("status") == "running":
             update_run(db, directory, {"status": state})
-        if helpers_active(directory):
+        if helpers_active(directory) or main_active(directory):
             return False
         move(db, item, state, rc)
         return directory
@@ -144,13 +179,19 @@ def transition(db, root, cmd, item, *args):
         check_directory(root, directory)
         if directory != str(Path(args[0])) or read_run(db, directory)[0].get("status") != "running":
             raise ValueError(f"inactive run {directory}")
+        meta = db.execute("SELECT provider FROM job_meta WHERE item=?", (item,)).fetchone()
+        update_run(db, directory, {"provider": meta[0] if meta else PROVIDER_DEFAULT, "terminal": ""})
         child = ""
     elif cmd in ("pid", "terminal") and lease[0] == "launching":
         child = args[0]
+        if cmd == "terminal":
+            update_run(db, directory, {"terminal": child})
     else:
         raise ValueError(f"invalid lease transition {lease[0]} -> {cmd}")
     db.execute("UPDATE leases SET phase=?,child=?,heartbeat=? WHERE item=?", (cmd, child, time.time(), item))
     event(db, "queue." + cmd, directory, item, child=child)
+    if cmd in ("launching", "terminal"):
+        return directory
 
 
 def main(root, cmd, *args):
@@ -173,7 +214,7 @@ def main(root, cmd, *args):
     if cmd in ("claim", "admit"):
         result = admit(root, *args)
         if result:
-            print(result)
+            print(result if isinstance(result, str) else "\n".join(result))
         return
     if cmd in ("pause", "resume", "drop-pending") and args:
         expected = args[1] if cmd == "drop-pending" else args[0]
@@ -181,8 +222,7 @@ def main(root, cmd, *args):
             raise ValueError(f"expected repository {expected}, not {root.name}")
     db = connect(root)
     if cmd == "recover":
-        db.execute("UPDATE checkout SET path=?", (args[0],))
-        return recover(db, root)
+        return recover(db, root, checkout=args[0])
     if cmd == "pending":
         for item, in db.execute("SELECT id FROM jobs WHERE state='pending' ORDER BY id"):
             print(item)
@@ -190,6 +230,7 @@ def main(root, cmd, *args):
     if cmd in ("pause", "resume"):
         with db:
             db.execute("BEGIN IMMEDIATE")
+            bind_checkout(db)
             if len(args) == 2:
                 db.execute("UPDATE checkout SET path=? WHERE COALESCE(path, '')=''", (args[1],))
             paused = is_paused(db)
@@ -203,6 +244,7 @@ def main(root, cmd, *args):
         directory = ""
         with db:
             db.execute("BEGIN IMMEDIATE")
+            bind_checkout(db)
             row = db.execute("SELECT task,state,run FROM jobs WHERE id=?", (item,)).fetchone()
             if not row:
                 raise ValueError(f"no item {item}")
@@ -216,6 +258,8 @@ def main(root, cmd, *args):
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if cmd in ("add", "answer", "drop"):
+            bind_checkout(db)
         if cmd == "add":
             item, task, src, checkout, *flags = args
             meta = parse_meta(flags)
@@ -237,7 +281,7 @@ def main(root, cmd, *args):
         with db:
             db.execute("BEGIN IMMEDIATE")
             result = transition(db, root, cmd, *args)
-    if cmd in ("answer", "finish", "drop") and result:
+    if cmd in ("answer", "finish", "drop", "launching", "terminal") and result:
         project(db, root, result)
         if cmd == "answer":
             print(f"{args[0]} queued again; run: agent-queue run")
