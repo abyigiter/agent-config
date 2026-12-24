@@ -13,7 +13,7 @@ import tempfile
 import time
 
 import factory_queue as queue
-from factory_state import connect, is_paused, live, main_active, read_run
+from factory_state import connect, is_paused, live, main_active, read_run, snapshot
 
 HERE = Path(__file__).resolve().parent
 SELF = [sys.executable, "-B", __file__]
@@ -127,7 +127,7 @@ def polling(q):
         return False
 
 
-def poll(root, mode, limit, stop, ready=None):
+def poll(root, mode, limit, stop, ready=None, selector=None):
     stopping = False
 
     def shutdown(*_):
@@ -168,8 +168,9 @@ def poll(root, mode, limit, stop, ready=None):
             recover_at = now + queue.TTL
         if not pending and now >= scan and len(active) < limit:
             if not is_paused(db):
-                pending.extend(item for item, in db.execute("SELECT id FROM jobs WHERE state='pending' ORDER BY id")
-                               if item not in active)
+                rows = db.execute("SELECT id FROM jobs WHERE state='pending' AND (? IS NULL OR id=?) ORDER BY id",
+                                  (selector, selector))
+                pending.extend(item for item, in rows if item not in active)
                 if pending and subprocess.check_output([HERE / "agent-state", "key"], text=True).strip() != root.name:
                     raise ValueError("checkout changed repositories, stopping dispatcher")
             scan = now + delay if mode == "start" else float("inf")
@@ -187,23 +188,48 @@ def poll(root, mode, limit, stop, ready=None):
     return int(failed)
 
 
-def main(root, mode, *args):
+def main(root, mode, *args, submit=None):
     if mode == "work":
         return work(root, *args)
     parser = argparse.ArgumentParser(prog="agent-queue dispatch " + mode)
     parser.add_argument("-j", type=int, default=2)
     parser.add_argument("--repo", default=root.name)
+    parser.add_argument("--job", metavar="ID")
     options = parser.parse_args(args)
     if options.j < 1 or root.name != options.repo:
         parser.error("invalid concurrency or repository mismatch")
+    if options.job is not None and mode != "drain":
+        parser.error("--job is only valid with agent-queue dispatch drain")
+    if options.job is not None:
+        if not options.job.strip():
+            parser.error("--job needs a job ID")
+        _, jobs, _ = snapshot(root)
+        row = jobs.get(options.job)
+        if not row:
+            parser.error(f"no such job {options.job}")
+        if row["state"] != "pending":
+            parser.error(f"job {options.job} is {row['state']}, not pending")
     q = root / "queue"
     (q / "leases").mkdir(parents=True, exist_ok=True)
     stop = q / "dispatch.stop"
+    # Foreground runs may coexist and rescan the queue. A scoped launch must
+    # exclude them until its own poller exits, including across the fork.
+    extra_fds = ()
+    if mode == "run" or submit is not None or options.job is not None:
+        scope = (q / "dispatch.scope.lock").open("a")
+        access = fcntl.LOCK_SH if mode == "run" else fcntl.LOCK_EX
+        try:
+            fcntl.flock(scope, access | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("dispatcher busy, retry after the current run exits")
+        extra_fds = (scope.fileno(),)
     if mode != "run":
         lock = (q / "dispatch.lock").open("a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if submit is not None or options.job is not None:
+                raise ValueError("dispatcher busy, retry from this chat after it exits")
             if mode == "stop":
                 stop.touch()
             elif mode == "drain" and (stop.exists() or not polling(q)):
@@ -219,18 +245,27 @@ def main(root, mode, *args):
     checkout = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     os.chdir(checkout)
     if mode in ("start", "drain"):
+        # Only publish manager work after excluding pollers with a different Herdr parent.
+        if submit is not None:
+            options.job = submit()
+            if not options.job:
+                raise ValueError("missing manager job ID")
         # Pass the already-held lock across exec. Never signal a PID read from disk.
         read_fd, write_fd = os.pipe()
         with os.fdopen(read_fd) as response:
+            poll_argv = [*SELF, root, "poll", mode, str(options.j), str(write_fd)]
+            if options.job is not None:
+                poll_argv.append(options.job)
             with os.fdopen(write_fd, "w"), (q / "dispatch.log").open("a") as log:
-                proc = subprocess.Popen([*SELF, root, "poll", mode, str(options.j), str(write_fd)],
-                                        pass_fds=(lock.fileno(), write_fd), stdin=subprocess.DEVNULL,
+                proc = subprocess.Popen(poll_argv,
+                                        pass_fds=(lock.fileno(), write_fd, *extra_fds), stdin=subprocess.DEVNULL,
                                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             result = response.read().strip()
         if result != "ready":
             proc.wait()
             raise ValueError(result or f"dispatcher failed to initialize, see {q / 'dispatch.log'}")
-        print(f"started {proc.pid} (log: {q / 'dispatch.log'})")
+        if submit is None:
+            print(f"started {proc.pid} (log: {q / 'dispatch.log'})")
         return 0
     return poll(root, mode, options.j, None if mode == "run" else stop)
 
@@ -241,7 +276,8 @@ if __name__ == "__main__":
         root = Path(sys.argv[1]).absolute()
         if sys.argv[2] == "poll":
             ready = os.fdopen(int(sys.argv[5]), "w")
-            sys.exit(poll(root, sys.argv[3], int(sys.argv[4]), root / "queue/dispatch.stop", ready))
+            selector = sys.argv[6] if len(sys.argv) > 6 else None
+            sys.exit(poll(root, sys.argv[3], int(sys.argv[4]), root / "queue/dispatch.stop", ready, selector))
         sys.exit(main(root, *sys.argv[2:]))
     except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as err:
         if ready and not ready.closed:

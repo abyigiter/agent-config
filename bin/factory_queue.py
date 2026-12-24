@@ -25,9 +25,9 @@ def common_dir(checkout):
     return str(Path(result.stdout.rstrip("\n")).resolve())
 
 
-def bind_checkout(db):
+def check_checkout(db, checkout):
     # The board path may move between worktrees. Pin the shared Git directory once under BEGIN IMMEDIATE.
-    current = common_dir(".")
+    current = common_dir(checkout)
     owner = db.execute("SELECT data FROM events WHERE kind='queue.owner' ORDER BY id LIMIT 1").fetchone()
     if owner:
         expected = json.loads(owner[0])["common_dir"]
@@ -36,8 +36,13 @@ def bind_checkout(db):
         expected = common_dir(previous) if previous else current
     if current != expected:
         raise ValueError(f"queue belongs to a different repository: {expected}")
-    if not owner:
-        event(db, "queue.owner", common_dir=current)
+    return current if not owner else None
+
+
+def bind_checkout(db):
+    unclaimed = check_checkout(db, ".")
+    if unclaimed:
+        event(db, "queue.owner", common_dir=unclaimed)
 
 
 def validate_dependencies(db, item, after):

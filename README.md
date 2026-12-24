@@ -378,6 +378,14 @@ Same names and arguments on both platforms.
 
 `agent-run [--pi] <workflow> "<task>" [args]` runs a whole workflow without a chat: it creates the run dir, prints it, runs the main session as `claude -p` (or `pi -p`), writes `main.log` and `report.md` there, and exits 0 when the run ends done, 4 when it is blocked (the question is in `report.md`; headless runs never wait for an answer), 1 otherwise. Start it from a Herdr terminal and its roles still run as live Herdr helpers. Verified on a real Mac: a headless `/implement` fixed a bug, added its test and passed the Astra review in about 4 minutes.
 
+**Factory Manager.** Use one Herdr chat for assignments across checkouts. Type `$factory` in Codex or `/factory` in Claude Code, Pi or Antigravity. With no arguments it shows status. For example, try this in Codex after replacing the paths with your own.
+
+```text
+$factory In ~/src/billing fix empty invoices. In ~/src/analytics add a date filter. Keep both local.
+```
+
+Each assignment gets a separate workflow in its target repo. Follow up in the same chat or open **Factory** to see progress, blockers and PRs. Use `agent-queue manager list` to find known repositories and job IDs. If a job stays pending, retry it with `agent-queue manager start <repo> <id>`. Use `agent-queue manager answer <repo> <id> "<answer>"` for a blocked job. The manager targets one job per repo at a time. If another dispatcher owns that repo, the manager rejects the assignment before adding it. Other repos can still run.
+
 **Queue.** `agent-queue` stores jobs in `<agent-state root>/factory.sqlite3` and runs them through `agent-run do`, each in its own worktree.
 
 - `agent-queue add "<task>" [args] [--provider codex|claude|pi]` stores the launcher with the job. The default is Claude. Use `--provider codex` for an individual Codex job. Existing jobs keep their provider. Runs ship by default, opening a PR watched by `pr-steward`. Use `noship` to skip shipping.
