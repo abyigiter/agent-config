@@ -233,7 +233,9 @@ export default class Factory extends View {
     const meta = [f.repo, epic, f.helperCount && `${f.helperCount} helper${f.helperCount === 1 ? "" : "s"}`]
       .filter(Boolean).join(" · ");
     const inbox = f.inbox ?? [];
-    const lead = f.blocker || inbox[0] || runs.find((r) => display(r)[0] === "running")?.task;
+    const active = runs.find((r) => display(r)[0] === "running");
+    const lead = f.blocker || inbox[0] || (active && (active.task === f.name || active.task?.slice(0, 80) === f.name)
+      ? [active.workflow, active.step && `step ${active.step}`].filter(Boolean).join(" · ") : active?.task);
     const prs = open ? f.prs : f.prs.slice(0, 3);
     const progress = !runs.length && f.historical.length && !f.pending ? "Earlier runs" : f.progress;
     return v_flex().id(`ff-${f.id}`).gap(6).px(10).py(9).rounded(8).bg(t.raised).border_1().border_color(t.border)
@@ -290,7 +292,7 @@ export default class Factory extends View {
         cx.notify();
       })).child(this.copied === prefix ? "Copied ✓" : "Copy " + prefix + "factory");
     return v_flex().p(10).gap(7).rounded(7).bg(t.raised)
-      .child(div().text_size(11.5).child("Copy a prompt and send it in the chat that owns this feature."))
+      .child(div().text_size(11.5).child("Workflows register features automatically. To name one manually, send this prompt in its chat."))
       .child(h_flex().h(28).px(7).items_center().rounded(4).bg(t.background).border_1().border_color(t.input)
         .child(Input.new(this.featureName).text_size(12).text_color(t.foreground)))
       .child(h_flex().flex_wrap().gap(6).children([copy("$"), copy("/")]))
@@ -396,7 +398,7 @@ export default class Factory extends View {
           cx.notify();
         }).text_color(t.accent)));
       if (this.setup) body.child(this.featureSetup(t));
-      else if (!features.length && !searching) body.child(note("Use + Feature to group runs and PRs by chat."));
+      else if (!features.length && !searching) body.child(note("Start a workflow in a feature chat to track it here automatically."));
       if (noMatch && (searching || this.repo)) body.child(note("No matching features, runs or queues."));
       for (const [section, label, ink] of [
         ["attention", "Needs you", t.blocked], ["active", "Active", t.working], ["watch", "Watching", t.accent],
