@@ -65,9 +65,10 @@ def require_head(pr, expected, *, previous=None, run_id=None, push=False):
     if push and p.get("isCrossRepository") is not False:
         raise ValueError("steward pushes require a same-repository PR")
     if run_id:
-        bad, pending, unknown = checks(p["statusCheckRollup"])
+        # A sibling workflow may already be pending from this same rerun batch.
+        bad, _, _ = checks(p["statusCheckRollup"])
         run = url.rsplit("/pull/", 1)[0] + "/actions/runs/" + run_id
-        if pending or unknown or not any(re.match(re.escape(run) + r"(?:[/?#]|$)", c["url"]) for c in bad):
+        if not any(re.match(re.escape(run) + r"(?:[/?#]|$)", c["url"]) for c in bad):
             raise Superseded("Workflow is no longer an actionable failing check")
     return url, branch, sha
 

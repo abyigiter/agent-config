@@ -143,6 +143,11 @@ def probe(op, args, key, request, steward=False):
 def guard_steward(op, args, expected, head, fields):
     if not head:
         raise ValueError("missing steward head")
+    if op == "push":
+        repo = head.split()[0].split("/pull/")[0].removeprefix("https://github.com/").lower()
+        remote = output("git", "remote", "get-url", "--push", "--all", "origin").lower().removesuffix(".git")
+        if remote not in ("git@github.com:" + repo, "https://github.com/" + repo, "ssh://git@github.com/" + repo):
+            raise ValueError("origin push destination differs from the PR repository")
     previous = None
     if op in ("reply", "resolve") and fields.get("steward_post_head") == head:
         previous = fields.get("steward_post_base")

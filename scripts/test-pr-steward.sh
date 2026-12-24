@@ -57,7 +57,11 @@ case "$1" in
         [[ "${RACE:-}" != running ]] || state=in_progress
         printf '{"headSha":"%s","attempt":1,"status":"%s","conclusion":"failure"}\n' "$sha" "$state"
         ;;
-      rerun) log "rerun $*" ;;
+      rerun)
+        log "rerun $*"
+        if [[ "${RACE:-}" == multi && "$3" == 42 ]]; then
+          sed 's/COMPLETED/IN_PROGRESS/' "$FAKE/snap.json" > "$FAKE/changed"
+        fi ;;
     esac
     exit 0
     ;;
@@ -119,7 +123,9 @@ cat > "$F/bin/git" <<'EOF'
 #!/bin/sh
 case "$1" in
   -C|symbolic-ref) exit 1 ;;
-  remote) echo https://github.com/o/r.git ;;
+  remote)
+    if [[ "$3" == --push && "${RACE:-}" == wrongremote ]]; then echo git@github.com:o/other.git
+    else echo https://github.com/o/r.git; fi ;;
   branch) echo "${TEST_BRANCH:-main}" ;;
   rev-parse)
     case "$2" in
@@ -229,6 +235,12 @@ done
 watch '[]'
 [[ "$result" == "done" && "$(<"$seen")" == "ci:$sha" && "$(grep -c ^rerun "$F/gh.log")" == 1 ]]
 echo "ok   superseded or already running CI is skipped, a current failure reruns once"
+sed 's|runs/42"}|runs/42"},{"status":"COMPLETED","conclusion":"FAILURE","name":"lint","detailsUrl":"https://github.com/o/r/actions/runs/43"}|' "$F/snap.json" > "$F/multi"
+mv "$F/multi" "$F/snap.json"
+RACE=multi watch '[]'
+[[ "$result" == "done" && "$(<"$seen")" == "ci:$sha" && "$(grep -c ^rerun "$F/gh.log")" == 2 ]]
+mv "$F/changed" "$F/changed-multi"
+echo "ok   pending sibling does not prevent the second rerun in the same round"
 mv "$F/review-threads" "$F/threads.json"
 mv "$F/open" "$F/snap.json"
 mv "$F/resolved" "$F/previous-resolution"
@@ -258,10 +270,12 @@ threads["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"].pop()
 print(json.dumps(threads))
 PY
 mv "$F/snap.json" "$F/original"
-for fork in true false; do
+for variant in fork wrongremote valid; do
+  fork=false
+  if [[ "$variant" == fork ]]; then fork=true; fi
   sed "s|\"headRefName\":\"main\"|\"isCrossRepository\":$fork,\"headRefName\":\"feat/test\"|" "$F/original" > "$F/snap.json"
-  TEST_BRANCH=feat/test PUSH_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb watch "[$first]" "" "$F/cli/pr-steward"
-  if [[ "$fork" == true ]]; then
+  RACE="$variant" TEST_BRANCH=feat/test PUSH_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb watch "[$first]" "" "$F/cli/pr-steward"
+  if [[ "$variant" != valid ]]; then
     [[ "$result" == blocked && ! -s "$seen" ]]
     if grep -Eq '^(push|post|resolve)' "$F/gh.log"; then exit 1; fi
   else
