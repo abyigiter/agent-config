@@ -76,7 +76,7 @@ one() {
     case $s in done) rc=0 ;; blocked) rc=4 ;; *) rc=1 ;; esac
   else
     print -r -- "$id  started  $task  (log: $log)"
-    AGENT_STATE_RUN="$dir" "$here/agent-run" do "$task" ${=args} >"$log" 2>&1 &
+    AGENT_STATE_RUN="$dir" FACTORY_HANDOFF_TOKEN="$token" "$here/agent-run" do "$task" -- ${=args} >"$log" 2>&1 &
     pid=$!
     queue pid "$id" "$token" "$pid"
     while kill -0 "$pid" 2>/dev/null; do

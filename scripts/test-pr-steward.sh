@@ -178,7 +178,7 @@ for slow in worker reviewer; do
 import sqlite3, sys
 from pathlib import Path
 with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
-    db.execute("INSERT INTO budgets(dir,max_seconds) VALUES(?,3)", (sys.argv[1],))
+    db.execute("UPDATE budgets SET max_seconds=3 WHERE dir=?", (sys.argv[1],))
 PY
   PATH="$F/cli:$F/bin:$PATH" FAKE="$F" SLOW="$slow" FAKE_REPLIES_PATH="$d/steward/round-1/replies.json" \
     PR_STEWARD_POLL=1 "$F/cli/pr-steward" watch "$d"
@@ -190,13 +190,15 @@ PY
 done
 
 AGENT_STATE_DIR="$F/outcomes"
+mkdir -p "$AGENT_STATE_DIR"
+printf '{"global": 64, "per_repo": 64}\n' > "$AGENT_STATE_DIR/factory.json"
 d="$("$here/bin/agent-state" run implement "headless watcher")"
 "$here/bin/agent-state" set "$d" pr=1
 python3 - "$d" <<'PY'
 import sqlite3, sys
 from pathlib import Path
 with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
-    db.execute("INSERT INTO budgets(dir,max_seconds) VALUES(?,30)", (sys.argv[1],))
+    db.execute("UPDATE budgets SET max_seconds=30 WHERE dir=?", (sys.argv[1],))
 PY
 touch "$F/viewed"
 PATH="$F/bin:$PATH" FAKE="$F" PR_STEWARD_POLL=1 \
@@ -301,7 +303,7 @@ python3 - "$d" <<'PY'
 import sqlite3, sys
 from pathlib import Path
 with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
-    db.execute("INSERT INTO budgets(dir,max_retries) VALUES(?,0)", (sys.argv[1],))
+    db.execute("UPDATE budgets SET max_retries=0 WHERE dir=?", (sys.argv[1],))
 PY
 PATH="$F/cli:$F/bin:$here/bin:$PATH" FAKE="$F" SWITCH_AT_REVIEW="$d" FAKE_REPLIES_PATH="$d/steward/round-1/replies.json" \
   PR_STEWARD_POLL=1 "$F/cli/pr-steward" watch "$d"

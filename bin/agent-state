@@ -120,21 +120,44 @@ store() { python3 "$storage" "$@"; }
 get() { valid_dir "$1"; store "${1:h:h}" get "$@"; }
 set_state() { valid_dir "$1"; store "${1:h:h}" set "$@"; }
 
+# The provider that the direct workflow will actually run on, for the admission quota check.
+direct_provider() {
+  if [[ -n "${AGENT_RUN_PROVIDER:-}" ]]; then print -r -- "$AGENT_RUN_PROVIDER"
+  elif [[ "${PI_CODING_AGENT:-}" == true ]]; then print -r -- "pi"
+  elif [[ -n "${CODEX_THREAD_ID:-}" ]]; then print -r -- "codex"
+  else print -r -- "claude"
+  fi
+}
+
 new_run() {
-  local wf="${1:-}" task="${2:-}" r d ts n=1
+  local wf="${1:-}" task="${2:-}" r d n=1
+  shift 2
   valid_workflow "$wf"
   if [[ -n "${AGENT_STATE_RUN:-}" ]]; then
-    get "$AGENT_STATE_RUN" status >/dev/null
+    # Active reentry: validate the run belongs to this repository before reuse.
+    store "$(root)" reenter "$AGENT_STATE_RUN"
     print -r -- "$AGENT_STATE_RUN"; return
   fi
-  r="$(root)"; ts="$(date +%Y%m%d-%H%M%S)"
-  d="$r/runs/$wf-$(slugify "$task")-$ts"
-  while ! mkdir "$d" 2>/dev/null; do n=$((n+1)); d="$r/runs/$wf-$(slugify "$task")-$ts-$n"; done
   task="${task//$'\n'/ }"
-  store "$r" create "$d" "workflow=$wf" "task=${task[1,200]}" status=running step=0 "repo=${r:t}" \
-    "branch=$(git branch --show-current 2>/dev/null || true)" \
-    "worktree=$(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")" \
-    "created=$(date +%FT%T%z)" ${HC_TERMINAL_ID:+"terminal=$HC_TERMINAL_ID"}
+  r="$(root)"
+  if [[ -n "${FACTORY_CLAIM:-}" ]]; then
+    # A claimed queue job already passed admission: allocate freely, then bind in create.
+    local ts rc=0; ts="$(date +%Y%m%d-%H%M%S)"
+    d="$r/runs/$wf-$(slugify "$task")-$ts"
+    while ! mkdir "$d" 2>/dev/null; do n=$((n+1)); d="$r/runs/$wf-$(slugify "$task")-$ts-$n"; done
+    store "$r" create "$d" "workflow=$wf" "task=${task[1,200]}" status=running step=0 "repo=${r:t}" \
+      "branch=$(git branch --show-current 2>/dev/null || true)" \
+      "worktree=$(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")" \
+      "created=$(date +%FT%T%z)" ${HC_TERMINAL_ID:+"terminal=$HC_TERMINAL_ID"} || rc=$?
+    if (( rc )); then rmdir "$d" 2>/dev/null || true; exit $rc; fi
+  else
+    # Direct creation admits through shared limits and binds a budget before the dir exists.
+    d="$(store "$r" start "$wf" "${task[1,200]}" "$(slugify "$task")" "$(direct_provider)" "$@" -- \
+      "repo=${r:t}" \
+      "branch=$(git branch --show-current 2>/dev/null || true)" \
+      "worktree=$(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")" \
+      "created=$(date +%FT%T%z)" ${HC_TERMINAL_ID:+"terminal=$HC_TERMINAL_ID"})"
+  fi
   git status --short > "$d/start-status.txt" 2>/dev/null || true
   print -r -- "$d"
 }
@@ -249,6 +272,7 @@ case "$cmd" in
   worktree) (( $# == 2 )) || usage; worktree "$@" ;;
   prune) prune "$@" ;;
   get) (( $# == 2 )) || usage; get "$@" ;;
+  handoff) (( $# == 2 )) || usage; valid_dir "$1"; store "${1:h:h}" handoff "$1" "$2" ;;
   budget)
     (( $# == 2 || $# == 4 )) && [[ "$2" == (check|worker|retry|review) ]] || usage
     valid_dir "$1"

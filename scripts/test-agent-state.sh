@@ -5,7 +5,12 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 AS="$here/bin/agent-state"
-export AGENT_STATE_DIR="$T/state"
+export AGENT_STATE_DIR="$T/state" HOME="$T"
+unset AGENT_STATE_RUN AGENT_RUN_PROVIDER FACTORY_CLAIM CODEX_THREAD_ID PI_CODING_AGENT
+# This fixture retains many simultaneous runs on purpose; raise the shared limits so admission
+# never refuses a direct run. The real 4/2 defaults are tested in test-factory-scheduler.sh.
+mkdir -p "$AGENT_STATE_DIR"
+printf '{"global": 64, "per_repo": 64}\n' > "$AGENT_STATE_DIR/factory.json"
 fails=0
 check() { local name="$1"; shift; if eval "$@"; then echo "ok   $name"; else echo "FAIL $name"; fails=1; fi; }
 g() { git -c user.email=t@t -c user.name=t "$@"; }
@@ -57,7 +62,7 @@ check "done cannot return to running" '[[ $rc == 2 ]]'
 as events "$d" | python3 -c '
 import json, sys
 events = [json.loads(line) for line in sys.stdin]
-assert [e["kind"] for e in events] == ["run.created", "run.updated", "run.updated"]
+assert [e["kind"] for e in events] == ["run.created", "budget.bound", "run.updated", "run.updated"]
 assert all(e["run"] == sys.argv[1] for e in events)
 assert [e["id"] for e in events] == sorted({e["id"] for e in events})
 assert events[-1]["data"]["changes"]["status"] == "done"
@@ -73,7 +78,10 @@ rc=0; as check "$d" -- sh -c 'echo boom; exit 3' >/dev/null 2>&1 || rc=$?
 check "check keeps the command's exit code and logs command, output and exit to checks.txt" '[[ $rc == 3 ]] && grep -q "^exit 3$" "$d/checks.txt" && grep -q boom "$d/checks.txt"'
 rc=0; as set "$T" step=1 >/dev/null 2>&1 || rc=$?
 check "set refuses a dir that is not a run dir" '[[ $rc == 2 ]]'
-check "run reuses AGENT_STATE_RUN instead of creating a dir" '[[ "$(AGENT_STATE_RUN="$d" as run implement other)" == "$d" ]]'
+active="$(as run implement "reentry target")"
+check "run reuses an active AGENT_STATE_RUN instead of creating a dir" '[[ "$(AGENT_STATE_RUN="$active" as run implement other)" == "$active" ]]'
+rc=0; AGENT_STATE_RUN="$d" as run implement other >/dev/null 2>&1 || rc=$?
+check "reentry of a finished run is refused" '[[ $rc == 2 ]]'
 
 d2="$(as run implement "concurrent setters")"
 pids=()
@@ -179,5 +187,29 @@ check "stats skip a broken repo and keep the healthy repo" \
   '"$here/bin/agent-stats" 2>/dev/null | grep "^implement " >/dev/null'
 rc=0; (cd "$REPO" && AGENT_STATE_DIR="$T/inrepo/state" "$AS" root >/dev/null 2>&1) || rc=$?
 check "refuses to keep state inside a git work tree" '[[ $rc == 2 && ! -e "$T/inrepo/state" ]]'
+rm -rf "$T/state/inrepo"  # a broken symlink repo would abort later sibling admission
+
+# Reentry must stay within the repository that owns the run.
+rc=0; (cd "$LEGREPO" && AGENT_STATE_RUN="$d2" "$AS" run implement other >/dev/null 2>&1) || rc=$?
+check "cannot reenter another repository's active run" '[[ $rc == 2 ]]'
+
+# Expired interactive reentry is blocked and persists the duration block.
+exp="$(as run implement "expired reentry")"
+python3 - "$r/factory.sqlite3" "$exp" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as conn:
+    conn.execute("UPDATE budgets SET deadline=1 WHERE dir=?", (sys.argv[2],))
+PY
+rc=0; AGENT_STATE_RUN="$exp" as run implement other >/dev/null 2>&1 || rc=$?
+check "expired interactive reentry is blocked and persisted" '[[ $rc == 4 ]] && grep -qx "budget_block: duration limit reached" "$exp/state.md"'
+
+# Active v1 reentry must not query the v2-only budgets table.
+v1run="$(as run implement "v1 reentry")"
+python3 - "$r/factory.sqlite3" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as conn:
+    conn.executescript("DROP TABLE job_meta; DROP TABLE budgets; DROP TABLE actions; PRAGMA user_version=1;")
+PY
+check "active v1 reentry works without the budgets table" '[[ "$(AGENT_STATE_RUN="$v1run" as run implement other)" == "$v1run" ]]'
 
 exit "$fails"

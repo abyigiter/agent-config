@@ -170,7 +170,7 @@ fi
 task_deadline=""
 if [[ -f "$run_dir/state.md" || -f "${run_dir:h:h}/factory.sqlite3" ]]; then
   case "$role" in
-    reviewer*) charge=review ;;
+    cr|reviewer*) charge=review ;;
     worker|worker-*) charge=worker ;;
     *) charge=check ;;
   esac

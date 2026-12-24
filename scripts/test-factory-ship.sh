@@ -192,7 +192,7 @@ else:
     assert run("agent-state","get",directory,"pr") == "2"
     run("agent-state","set",directory,"pr=1")
     with sqlite3.connect(root/"factory.sqlite3") as db:
-        db.execute("INSERT INTO budgets(dir,deadline) VALUES(?,1)", (str(directory),))
+        db.execute("UPDATE budgets SET deadline=1 WHERE dir=?", (str(directory),))
     ship("--expected-pr","1",revision,"push","feat/test",sha,code=4)
     assert run("agent-state","get",directory,"status") == "running"
     assert not run("agent-state","get",directory,"budget_block")

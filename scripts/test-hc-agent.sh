@@ -5,6 +5,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 F="$(mktemp -d)"; trap 'rm -rf "$F"' EXIT
 mkdir "$F/bin"
+# Isolate inherited Herdr/run variables: this test owns its own terminals and run dirs.
+unset HC_AGENT_ROLE HC_AGENT_MAIN HC_AGENT_OUT AGENT_STATE_RUN FACTORY_CLAIM
 
 # Fake terminals live in $F/t/<id>/{state,status,labels,parent}; every call that changes something is logged to $F/log.
 cat >"$F/bin/hc" <<'EOF'
@@ -167,6 +169,8 @@ check "term reuses a live terminal with that name" '[[ $rc == 0 && $(<"$F/stdout
 reset
 unset AGENT_STATE_RUN
 export AGENT_STATE_DIR="$F/state"
+mkdir -p "$AGENT_STATE_DIR"
+printf '{"global": 64, "per_repo": 64}\n' > "$AGENT_STATE_DIR/factory.json"
 steward_run="$(cd "$F" && "$here/bin/agent-state" run implement steward)"
 round="$steward_run/steward/round-1"
 mkdir -p "$round"
@@ -188,20 +192,26 @@ python3 - "$d" <<'PY'
 from pathlib import Path
 import sqlite3, sys
 with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
-    db.execute("INSERT INTO budgets(dir,max_retries,max_reviews) VALUES(?,0,1)", (sys.argv[1],))
+    db.execute("UPDATE budgets SET max_retries=0, max_reviews=1 WHERE dir=?", (sys.argv[1],))
 PY
 "$here/bin/agent-state" budget "$d" worker
 "$here/bin/agent-state" set "$d" status=blocked
-"$here/bin/agent-state" set "$d" status=running
+(cd "$F" && "$here/bin/agent-state" set "$d" status=running)
 "$here/bin/agent-state" budget "$d" review
 touch "$d/prompt.md"
 hca reviewer2 "$d/prompt.md" "$d/out.md" -- true
 check "second reviewer blocked before launch" '[[ $rc == 4 && $(count "^run ") == 0 ]]'
 grep -q '^budget_block: review limit reached' "$d/state.md"
 if "$here/bin/agent-state" set "$d" status=done 2>/dev/null; then exit 1; fi
-if "$here/bin/agent-state" set "$d" status=running 2>/dev/null; then exit 1; fi
+if "$here/bin/agent-state" set "$d" budget_block= 2>/dev/null; then exit 1; fi
+if (cd "$F" && "$here/bin/agent-state" set "$d" status=running 2>/dev/null); then exit 1; fi
 hca worker-pro "$d/prompt.md" "$d/out.md" -- true
 check "worker escalation cannot bypass an exhausted budget" '[[ $rc == 4 && $(count "^run ") == 0 ]]'
+
+cr_dir="$(cd "$F" && "$here/bin/agent-state" run cr "limited" --max-reviews 0)"
+touch "$cr_dir/prompt.md"
+hca cr "$cr_dir/prompt.md" "$cr_dir/out.md" -- true
+check "zero review budget prevents cr dispatch" '[[ $rc == 4 && $(count "^run ") == 0 ]] && grep -qx "budget_block: review limit reached" "$cr_dir/state.md"'
 
 reset
 d="$(cd "$F" && "$here/bin/agent-state" run implement timeout)"
@@ -213,7 +223,7 @@ from pathlib import Path
 directory = Path(sys.argv[1])
 root = directory.parent.parent
 with sqlite3.connect(root / "factory.sqlite3") as db:
-    db.execute("INSERT INTO budgets(dir,max_seconds,max_retries) VALUES(?,3,0)", (str(directory),))
+    db.execute("UPDATE budgets SET max_seconds=3, max_retries=0 WHERE dir=?", (str(directory),))
 cmd = [sys.executable, "-B", sys.argv[2], root, directory]
 with subprocess.Popen([*cmd, "--", "sleep", "8"]) as main:
     for _ in range(100):

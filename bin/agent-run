@@ -12,10 +12,40 @@ pi=0
 (( $# >= 2 )) || usage
 wf="$1" task="$2"; shift 2
 as="${0:A:h}/agent-state"
-dir="$("$as" run "$wf" "$task")"
+provider=claude; (( pi )) && provider=pi
+reentry=0; [[ -n "${AGENT_STATE_RUN:-}" ]] && reentry=1
+# Declaration flags (before --) feed admission; ordinary workflow arguments stay in the prompt.
+declare -a decls=() wargs=()
+while (( $# )); do
+  case "$1" in
+    --) shift; wargs+=("$@"); break ;;
+    --provider)
+      [[ -n "${2:-}" && "${2:-}" != --* ]] || usage
+      # Standalone quota selection is tied to the executable; reject any contradicting value,
+      # including a duplicate flag, rather than trusting only the first occurrence.
+      (( reentry )) || [[ "$2" == "$provider" ]] || {
+        print -u2 "agent-run: --provider $2 conflicts with the $provider launcher"; exit 2; }
+      decls+=("$1" "$2"); shift 2 ;;
+    --files|--max-seconds|--max-retries|--max-reviews|--max-usd) decls+=("$1" "$2"); shift 2 ;;
+    *) wargs+=("$1"); shift ;;
+  esac
+done
+# Admit with the real provider; a queued supervisor reuses the run without a fresh admission.
+dir="$(AGENT_RUN_PROVIDER="$provider" "$as" run "$wf" "$task" "${decls[@]}")"
 print -r -- "$dir"
+line="/$wf $task${wargs:+ ${wargs[*]}}"
+# Nonblocking per-run launch lock: a second standalone main must not run the same active run.
+if ! zmodload zsh/system || ! : >> "$dir/.main.lock" || ! zsystem flock -t 0 -f main_lockfd "$dir/.main.lock" 2>/dev/null; then
+  if (( ! reentry )); then "$as" set "$dir" status=failed; fi
+  print -u2 "agent-run: cannot acquire main session lock for $dir"
+  exit 1
+fi
+if (( reentry )); then
+  # A launcher reuses a run only via the queue supervisor's child-only handoff token.
+  "$as" handoff "$dir" "${FACTORY_HANDOFF_TOKEN:-}"
+  unset FACTORY_HANDOFF_TOKEN
+fi
 export AGENT_STATE_RUN="$dir" AGENT_RUN=1
-line="/$wf $task${*:+ $*}"
 budget=(python3 -B "${0:A:h}/factory_budget.py" "${dir:h:h}" "$dir" --task)
 rc=0
 if (( pi )); then
@@ -29,5 +59,9 @@ case "$st" in
   done) exit 0 ;;
   blocked) exit 4 ;;
 esac
+if (( ! reentry )); then
+  # A standalone main that exited without a terminal status cannot keep its slot.
+  [[ "$st" == running || -z "$st" ]] && "$as" set "$dir" status=failed >/dev/null 2>&1 || true
+fi
 print -u2 "agent-run: status ${st:-unknown}, main session exit $rc; log: $dir/main.log"
 exit 1

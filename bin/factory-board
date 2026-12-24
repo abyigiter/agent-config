@@ -5,8 +5,8 @@ import os, sys, json, time, subprocess, sqlite3
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from factory_state import board_snapshot
-import factory_queue
+from factory_state import (PROVIDER_DEFAULT, board_snapshot, defer_reason,
+                           running_capacity, running_declarations, shared_limits)
 
 hours = float(sys.argv[1]) if len(sys.argv) > 1 else 48
 base = os.environ.get("AGENT_STATE_DIR", os.path.expanduser("~/.agents/repos"))
@@ -43,12 +43,14 @@ for root in Path(base).glob("*"):
         unavailable = "Cannot read queue state for " + root.name
 
 try:
-    limits = factory_queue.shared_limits(Path(base))
+    limits = shared_limits(Path(base))
 except (ValueError, OSError) as err:
     unavailable = "Invalid factory.json"
     print(f"factory-board: {err}", file=sys.stderr)
 
-global_running = sum(1 for snap in snapshots.values() for job in snap["jobs"].values() if job.get("state") == "running")
+# One occupancy number per repo, matching admission: running jobs plus running direct runs.
+capacity = {root: running_capacity(snap["runs"], snap["jobs"]) for root, snap in snapshots.items()}
+global_running = sum(capacity.values())
 now = time.time()
 
 def budget_view(budget, meta):
@@ -75,24 +77,24 @@ for root, snap in snapshots.items():
     paused = snap["paused"]
     counts = {s: 0 for s in ("pending", "running", "blocked", "failed")}
     items = {}
-    running_jobs = []
+    running_jobs = running_declarations(snap["runs"], jobs, meta)
     for jid, job in jobs.items():
         st = job.get("state", "")
-        if st in counts:
+        if st in counts and st != "running":
             counts[st] += 1
         run = job.get("run") or ""
         if run:
             items[run] = {"id": jid, "dir": snap["repo"], "state": st}
-        if st == "running":
-            m = meta.get(jid)
-            running_jobs.append({"id": jid, "paths": m["paths"] if m else None})
+    # Board running count matches admission: running jobs plus running direct runs.
+    counts["running"] = capacity.get(root, 0)
     pending_items = []
     for jid, job in jobs.items():
         if job.get("state") != "pending":
             continue
         m = meta.get(jid)
-        provider = m["provider"] if m else factory_queue.PROVIDER_DEFAULT
-        reason = unavailable or factory_queue.defer_reason(limits, running_jobs, global_running, paused, m, provider)
+        provider = m["provider"] if m else PROVIDER_DEFAULT
+        reason = unavailable or defer_reason(limits, running_jobs, global_running, capacity.get(root, 0),
+                                            paused, m, provider)
         pending_items.append({"id": jid, "task": job["task"], "revision": job.get("revision", "0"),
                               "reason": reason, "bound": bool(job.get("run")),
                               "budget": budget_view(snap["budgets"].get(job["run"]), m)})
