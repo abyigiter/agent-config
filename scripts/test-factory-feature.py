@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
@@ -156,7 +157,7 @@ else:
     assert feature("show", "payments")["owner"] == "unknown"
     feature("rebind", "payments", "1", HC_TERMINAL_ID="t3", error="not confirmed offline")
     sessions(t1={"foreground": {"pid": os.getpid(), "cwd": str(repo),
-                                "argv": ["codex", "resume", "11111111-1111-1111-1111-111111111111"]}})
+                                "argv": ["codex", "resume", str(uuid.uuid4())]}})
     assert feature("show", "payments")["owner"] == "offline"
     assert feature("pull") is None
     sessions(t1={"created_ms": 12345})
