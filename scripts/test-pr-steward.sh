@@ -279,7 +279,7 @@ for variant in fork wrongremote valid; do
     [[ "$result" == blocked && ! -s "$seen" ]]
     if grep -Eq '^(push|post|resolve)' "$F/gh.log"; then exit 1; fi
   else
-    [[ "$result" == done && "$(<"$seen")" == THREAD1:101 ]]
+    [[ "$result" == "done" && "$(<"$seen")" == THREAD1:101 ]]
     [[ "$(grep -c ^push "$F/gh.log")" == 1 && "$(grep -c ^lag "$F/gh.log")" == 1 ]]
     [[ "$(grep -c '^post ' "$F/gh.log")" == 1 && "$(grep -c '^resolve ' "$F/gh.log")" == 1 ]]
   fi
