@@ -8,8 +8,10 @@
  *   running: number, blocked: number, failed: number}} Queue
  * @typedef {{id: string, name: string, repo: string, owner: "live" | "offline" | "unknown", terminal?: string,
  *   refs: string[], prs?: string[], pending: number, inbox: string[], runs: string[]}} Feature
+ * @typedef {"attention" | "active" | "watch" | "history"} FeatureSection
  * @typedef {{id: string, name: string, repo: string, owner: "live" | "offline" | "unknown", terminal?: string,
- *   refs: string[], prs: string[], pending: number, inbox: string[], runs: Run[], historical: string[]}} FeatureGroup
+ *   refs: string[], prs: string[], pending: number, inbox: string[], runs: Run[], historical: string[],
+ *   section: FeatureSection, progress: string, blocker: string, helperCount: number}} FeatureGroup
  * @typedef {{runs: Run[], queues: Queue[], features?: Feature[], at: number}} Snapshot
  * @typedef {{attention: number, running: number, queue: number}} Totals
  */
@@ -89,7 +91,7 @@ export function reason(r) {
   return "Watcher unverified · check PR in run details";
 }
 
-/** @param {Run} r @param {Set<string>} helpers @returns {Run} */
+/** @param {Run} r @param {Set<string> | Map<string, string>} helpers @returns {Run} */
 export function withHelper(r, helpers) {
   if (r.panes && !r.panes.helper) return r;
   if (r.terminal && helpers.has(r.terminal)) return { ...r, panes: { terminal: r.terminal, helper: true, panes: 0 } };
@@ -97,7 +99,7 @@ export function withHelper(r, helpers) {
 }
 
 // Station totals follow the filters. The repo picker always shows the whole snapshot.
-/** @param {Snapshot} data */
+/** @param {Snapshot} data @param {Set<string> | Map<string, string>} helpers */
 export function board(data, repo = "", search = "", helpers = new Set()) {
   const query = search.trim().toLowerCase();
   /** @param {...unknown} parts */
@@ -120,6 +122,7 @@ export function board(data, repo = "", search = "", helpers = new Set()) {
   }
   /** @type {Set<string>} run dirs rendered inside a visible feature */
   const grouped = new Set();
+  const featureMatches = new Set();
   /** @type {FeatureGroup[]} */
   const features = [];
   const snapDirs = new Set(runs.map((r) => r.dir));
@@ -127,13 +130,34 @@ export function board(data, repo = "", search = "", helpers = new Set()) {
     const all = member.get(f.id) ?? [];
     const shown = repo ? all.filter((r) => r.repo === repo) : all;
     const byRepo = !repo || f.repo === repo || shown.length > 0;
-    const bySearch = !query || matches(f.id, f.name, f.repo, ...(f.refs ?? []), ...(f.inbox ?? []))
-      || all.some((r) => matchRun(r, ""));
+    const direct = query && matches(f.id, f.name, ...(f.inbox ?? []), ...(f.refs ?? []).filter((r) => r.startsWith("epic ")));
+    const bySearch = !query || direct || matches(f.repo, ...(f.refs ?? []), ...(f.prs ?? []))
+      || shown.some((r) => matchRun(r, display(r)[1]) || (display(r)[0] === "attention" && matches(reason(r))));
     if (!byRepo || !bySearch) continue;
-    for (const r of shown) grouped.add(r.dir);
+    for (const r of shown) {
+      grouped.add(r.dir);
+      if (direct) featureMatches.add(r.dir);
+    }
     const urls = f.prs ?? shown.map((r) => r.pr ?? "");
     const prs = [...new Set(urls.filter(canOpenPR))];
-    features.push({ ...f, prs, runs: shown, historical: (f.runs ?? []).filter((dir) => !snapDirs.has(dir)) });
+    const historical = (f.runs ?? []).filter((dir) => !snapDirs.has(dir));
+    const pendingCount = f.pending ?? f.inbox?.length ?? 0;
+    const attention = shown.filter((r) => display(r)[0] === "attention")
+      .sort((a, b) => priority(a) - priority(b) || (b.touched ?? 0) - (a.touched ?? 0));
+    const stations = shown.map((r) => display(r)[0]);
+    const neverStarted = !shown.length && !historical.length;
+    const section = attention.length || pendingCount ? "attention"
+      : stations.includes("running") || stations.includes("queue") || neverStarted ? "active"
+      : stations.includes("watch") ? "watch" : "history";
+    const helperTerms = new Set(shown.filter((r) => r.panes?.helper)
+      .map((r) => r.panes.terminal ?? r.terminal).filter(Boolean));
+    if (helpers instanceof Map && f.owner === "live" && f.terminal) {
+      for (const [address, parent] of helpers) if (parent === f.terminal) helperTerms.add(address);
+    }
+    features.push({ ...f, prs, runs: shown, historical, section,
+      progress: featureProgress(shown, pendingCount),
+      blocker: attention.length ? reason(attention[0]) : "",
+      helperCount: helperTerms.size });
   }
 
   const buckets = Object.fromEntries(STATIONS.map((key) => [key, /** @type {Run[]} */ ([])]));
@@ -156,7 +180,7 @@ export function board(data, repo = "", search = "", helpers = new Set()) {
     }
     if (station === "attention" || station === "running") totals[station]++;
     if (repo && r.repo !== repo) continue;
-    if (!query || matchRun(r, word) || (station === "attention" && matches(reason(r)))) buckets[station].push(r);
+    if (!query || featureMatches.has(r.dir) || matchRun(r, word) || (station === "attention" && matches(reason(r)))) buckets[station].push(r);
   }
   buckets.attention.sort((a, b) => priority(a) - priority(b) || b.touched - a.touched);
   const counts = Object.fromEntries(STATIONS.map((key) => [key, buckets[key].length]));
@@ -174,7 +198,7 @@ export function board(data, repo = "", search = "", helpers = new Set()) {
     const pending_items = [];
     for (const item of items) {
       const run = bound.get(`${q.repo}/${item.id}`);
-      if (all || matches(item.task, item.id, waiting(q, item) || "Ready") || (run && matchRun(run, "queued"))) {
+      if (all || matches(item.task, item.id, waiting(q, item) || "Ready") || (run && (featureMatches.has(run.dir) || matchRun(run, "queued")))) {
         pending_items.push({ ...item, run });
       }
     }

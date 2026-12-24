@@ -3,7 +3,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popover, TextareaState, Textarea, TextView } from "gpui-base";
 import { exec, run, theme, checking, window, panes, terminals, props, openOverlay, closeOverlay, shared, setShared } from "herdr";
-import { LABEL, STATIONS, board, canOpenPR, canResume, display, featureProgress, prNum, queueParent, reason, waiting, watching, withHelper } from "./board.js";
+import { LABEL, STATIONS, board, canOpenPR, canResume, display, prNum, queueParent, reason, waiting, watching, withHelper } from "./board.js";
 
 /** @import { FeatureGroup, Run, Snapshot, Totals } from "./board.js" */
 /** @import { ClickEvent, Context } from "gpui-kit" */
@@ -12,7 +12,8 @@ import { LABEL, STATIONS, board, canOpenPR, canResume, display, featureProgress,
 const palette = () => /** @type {Theme} */ (theme());
 const EVERY = 15 * 1000;
 const STORE = "factory.board";
-const liveHelpers = () => new Set(terminals().filter((term) => term.parent && term.state === "live").map((term) => term.address));
+const liveHelpers = () => new Map(terminals().filter((term) => term.parent && term.state === "live")
+  .map((term) => [term.address, term.parent]));
 const MONO = "Geist Mono";
 const twoDigits = (n) => String(n).padStart(2, "0");
 const duration = (seconds) => seconds == null ? "—" : seconds < 60 ? Math.round(seconds) + "s" : Math.round(seconds / 60) + "m";
@@ -55,10 +56,10 @@ const openView = (mod, name) => {
 const focusRun = (r) => r.panes.terminal
   ? run(r.panes.helper ? "terminal.peek" : "pane.focus", { terminal: r.panes.terminal })
   : run("tab.select", { id: r.panes.tab });
-/** @param {string} id @param {string} label @param {string} hint @param {Theme} t @param {() => void} action */
+/** @param {string} id @param {string} label @param {string} hint @param {Theme} t @param {(cx: Context) => void} action */
 const link = (id, label, hint, t, action) => div().id(id).flex_none().px(4).h(20).flex().items_center().rounded(4).text_size(10)
   .cursor_pointer().tooltip(hint).text_color(t.accent).hover((x) => x.bg(t.raised))
-  .on_click((_e, cx) => { cx.stop_propagation(); action(); }).child(label);
+  .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
 /** @param {Run} r @param {Theme} t */
 const jump = (r, t) => link(`fb-go-${r.dir}`, r.panes.helper ? "Helper ▸" : `${r.panes.panes} ▸`, r.panes.terminal ? `Focus ${r.panes.terminal}` : "Open tab", t, () => focusRun(r));
 /** @param {{pr?: string, dir?: string}} r @param {Theme} t */
@@ -99,7 +100,12 @@ export default class Factory extends View {
     this.filter = null;
     this.repo = "";
     this.picking = false;
-    this.search = InputState.new({ placeholder: "Search runs and queues" });
+    this.openFeatures = new Set();
+    this.historyOpen = false;
+    this.setup = false;
+    this.featureName = InputState.new({ placeholder: "Feature name" });
+    this.featureName.on("change", (_e, cx) => { this.copied = ""; cx.notify(); });
+    this.search = InputState.new({ placeholder: "Search features, PRs, runs…" });
     this.search.on("change", (_e, cx) => { this.confirm = null; cx.notify(); });
     if (checking()) return;
     cx.timer.every(EVERY, (cx) => window()?.visible !== false && this.refresh(cx));
@@ -216,55 +222,80 @@ export default class Factory extends View {
         .child(v_flex().max_h(260).overflow_y_scrollbar().children([...repos.keys()].sort().map((name) => option(name, repos.get(name)))))));
   }
 
-  /** @param {FeatureGroup[]} features @param {Theme} t */
-  featuresSection(features, t) {
-    const head = h_flex().gap(8).items_center().px(6).pt(12).pb(5).font_family(MONO)
-      .child(div().text_size(10).font_semibold().text_color(t.accent).child("FEATURES"))
-      .child(div().flex_1().h(1).bg(t.border))
-      .child(div().text_size(10).text_color(t.muted).child(twoDigits(features.length)));
-    return [head, ...features.map((f) => this.feature(f, t))];
+  /** @param {FeatureGroup} f @param {Theme} t @param {Set<string>} queued */
+  feature(f, t, queued) {
+    const runs = [...f.runs].sort((a, b) => b.touched - a.touched);
+    const open = this.openFeatures.has(f.id);
+    const live = f.owner === "live" && !!f.terminal;
+    const done = runs.filter((r) => r.status === "done").length;
+    const refs = f.refs ?? [];
+    const epic = refs.find((ref) => ref.startsWith("epic "));
+    const meta = [f.repo, epic, f.helperCount && `${f.helperCount} helper${f.helperCount === 1 ? "" : "s"}`]
+      .filter(Boolean).join(" · ");
+    const inbox = f.inbox ?? [];
+    const lead = f.blocker || inbox[0] || runs.find((r) => display(r)[0] === "running")?.task;
+    const prs = open ? f.prs : f.prs.slice(0, 3);
+    const progress = !runs.length && f.historical.length && !f.pending ? "Earlier runs" : f.progress;
+    return v_flex().id(`ff-${f.id}`).gap(6).px(10).py(9).rounded(8).bg(t.raised).border_1().border_color(t.border)
+      .child(h_flex().gap(6).items_center()
+        .child(h_flex().id("ff-toggle-" + f.id).flex_1().min_w(0).gap(6).items_center()
+          .cursor_pointer().rounded(4).hover((x) => x.bg(t.hover)).tooltip(open ? "Hide feature details" : "Show feature details")
+          .on_click((_e, cx) => {
+            if (open) this.openFeatures.delete(f.id);
+            else this.openFeatures.add(f.id);
+            cx.notify();
+          })
+          .child(div().text_color(t.muted).text_size(12).child(open ? "▾" : "▸"))
+          .child(v_flex().flex_1().min_w(0).gap(2)
+            .child(div().truncate().tooltip(f.name).text_size(13).font_semibold().text_color(t.foreground).child(f.name))
+            .child(div().truncate().tooltip(meta).text_size(10.5).text_color(t.muted).child(meta))))
+        .child(live
+          ? link("ff-owner-" + f.id, "Open chat ↗", "Open the verified feature session", t,
+            () => run("pane.focus", { terminal: f.terminal })).bg(tint(t.accent)).px(7)
+          : div().text_size(10).text_color(f.owner === "offline" ? t.muted : AMBER)
+            .child(f.owner === "offline" ? "Offline" : "Unverified")))
+      .when(!!lead && !open, (el) => el.child(div().truncate().tooltip(lead).text_size(11)
+        .text_color(f.blocker ? t.blocked : inbox.length ? AMBER : t.foreground)
+        .child((f.blocker ? "!  " : inbox.length ? "Next · " : "") + lead)))
+      .when(runs.length, (el) => el.child(h_flex().h(4).rounded(2).overflow_hidden().bg(t.border)
+        .when(done, (bar) => bar.child(div().h(4).flex_grow(done).bg("#60bd91")))
+        .when(done < runs.length, (bar) => bar.child(div().h(4).flex_grow(runs.length - done)))))
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(10.5).tooltip(progress).text_color(t.muted).child(progress))
+        .when(runs.length, (el) => el.child(div().font_family(MONO).text_size(10).text_color(t.foreground)
+          .tooltip("Completed runs").child(`${done}/${runs.length}`))))
+      .when(prs.length, (el) => el.child(h_flex().flex_wrap().gap(4).items_center()
+        .children(prs.map((url, i) => pull({ pr: url, dir: `${f.id}-pr-${i}` }, t)))
+        .when(prs.length < f.prs.length, (row) => row.child(link("ff-more-" + f.id, "+" + (f.prs.length - prs.length),
+          "Show all pull requests", t, (cx) => { this.openFeatures.add(f.id); cx.notify(); })))))
+      .when(open, (el) => el
+        .when(refs.length, (x) => x.child(h_flex().flex_wrap().gap(4)
+          .children(refs.map((ref) => div().max_w_full().truncate().tooltip(ref).px(6).py(2).rounded(4)
+            .bg(t.background).text_size(10).text_color(t.muted).child(ref)))))
+        .when(inbox.length, (x) => x.child(v_flex().gap(3)
+          .child(div().text_size(10).font_family(MONO).text_color(AMBER).child("FOLLOW-UPS"))
+          .children(inbox.map((item) => div().text_size(11).text_color(t.foreground).child(item)))))
+        .children(runs.filter((r) => !queued.has(r.dir)).map((r) => this.row(r, t)))
+        .children(f.historical.map((dir) => div().truncate().tooltip(dir).text_size(10).text_color(t.dim).child(dir))));
   }
 
-  /** @param {FeatureGroup} f @param {Theme} t */
-  feature(f, t) {
-    const runs = [...(f.runs ?? [])].sort((a, b) => (b.touched ?? 0) - (a.touched ?? 0));
-    const progress = featureProgress(runs, f.pending);
-    const live = f.owner === "live" && !!f.terminal;
-    const owner = live ? "live" : f.owner === "offline" ? "offline" : "unknown";
-    const ownerInk = live ? "#60bd91" : f.owner === "offline" ? t.muted : AMBER;
-    const prs = f.prs;
-    const blockers = runs.filter((r) => display(r)[0] === "attention").map((r) => reason(r)).filter(Boolean).slice(0, 3);
-    const inbox = f.inbox ?? [];
-    const refs = f.refs ?? [];
-
-    return v_flex().id(`ff-${f.id}`).gap(6).px(8).py(7).rounded(7).bg(t.raised).border_1().border_color(t.border)
-      .child(h_flex().gap(8).items_center()
-        .child(v_flex().flex_1().min_w(0).gap(2)
-          .child(div().truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(f.name))
-          .child(div().truncate().text_size(10).text_color(t.muted).child([f.repo, progress].filter(Boolean).join("  ·  "))))
-        .child(h_flex().flex_none().gap(5).items_center()
-          .when(live, (el) => el.child(link(`ff-owner-${f.id}`, "Owner ▸", `Focus verified live owner · ${f.terminal}`, t,
-            () => run("pane.focus", { terminal: f.terminal }))))
-          .child(div().px(7).py(3).rounded(5).bg(tint(ownerInk)).text_size(10).font_medium().text_color(ownerInk).child(owner))))
-      .when(refs.length, (el) => el.child(h_flex().flex_wrap().gap(4)
-        .children(refs.map((ref) => div().id(`ff-ref-${f.id}-${ref}`).px(6).py(2).rounded(4).bg(t.background)
-          .text_size(9.5).text_color(t.muted).child(ref)))))
-      .when(inbox.length, (el) => el.child(v_flex().gap(2)
-        .child(div().text_size(9.5).font_family(MONO).text_color(t.dim).child("FOLLOW-UPS"))
-        .children(inbox.map((item) => h_flex().gap(5).items_center()
-          .child(div().size(3).flex_none().rounded(2).bg(t.accent))
-          .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.foreground).child(item))))))
-      .when(blockers.length, (el) => el.child(h_flex().flex_wrap().gap(4)
-        .children(blockers.map((why, i) => div().id(`ff-block-${f.id}-${i}`).px(6).py(2).rounded(4).bg(tint(t.blocked))
-          .text_size(9.5).text_color(t.blocked).child(why)))))
-      .when(prs.length, (el) => el.child(h_flex().flex_wrap().gap(4).items_center()
-        .children(prs.map((url, i) => pull({ pr: url, dir: `${f.id}-pr-${i}` }, t)))))
-      .when(runs.length, (el) => el.child(v_flex().gap(1).children(runs.map((r) => this.row(r, t)))))
-      .when(f.historical.length, (el) => el.child(v_flex().gap(1).children(f.historical.map((dir) =>
-        h_flex().gap(9).px(8).py(3).rounded(5).items_center()
-          .child(div().size(19).flex_none().flex().items_center().justify_center().rounded(4).bg(t.background)
-            .text_color(t.dim).text_size(12).child("↶"))
-          .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(dir))))));
+  /** @param {Theme} t */
+  featureSetup(t) {
+    const name = this.featureName.value().trim();
+    const copy = (prefix) => div().id("ff-copy-" + prefix).px(8).py(4).rounded(4).text_size(11)
+      .bg(tint(t.accent)).text_color(name ? t.accent : t.muted)
+      .when(!!name, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => {
+        cx.write_to_clipboard(prefix + "factory bind " + JSON.stringify(name));
+        this.copied = prefix;
+        cx.notify();
+      })).child(this.copied === prefix ? "Copied ✓" : "Copy " + prefix + "factory");
+    return v_flex().p(10).gap(7).rounded(7).bg(t.raised)
+      .child(div().text_size(11.5).child("Copy a prompt and send it in the chat that owns this feature."))
+      .child(h_flex().h(28).px(7).items_center().rounded(4).bg(t.background).border_1().border_color(t.input)
+        .child(Input.new(this.featureName).text_size(12).text_color(t.foreground)))
+      .child(h_flex().flex_wrap().gap(6).children([copy("$"), copy("/")]))
+      .child(div().text_size(10.5).text_color(t.muted)
+        .child("Use $factory in Codex or /factory in other chats. Include the epic or PR to link existing work."));
   }
 
   renderPanel() {
@@ -272,6 +303,8 @@ export default class Factory extends View {
     const data = /** @type {Snapshot} */ (shared(STORE));
     const query = this.search.value();
     const { buckets, counts, queues, repos, features, grouped } = board(data, this.repo, query, liveHelpers());
+    // The queue owns the interactive row for a pending run, including its remove controls.
+    const queued = new Set(queues.flatMap((q) => q.pending_items.flatMap((item) => item.run ? [item.run.dir] : [])));
     /** @param {string} id @param {string} text @param {Click} action */
     const icon = (id, text, action) => div().id(id).px(7).h(23).flex_none().flex().items_center().justify_center()
       .text_size(11).rounded(4).cursor_pointer().bg(t.raised).text_color(t.foreground).hover((s) => s.bg(t.hover))
@@ -323,37 +356,68 @@ export default class Factory extends View {
             .child(shown < q.pending ? "Run all" : "Run"))))
         .children(q.pending_items.map((item) => pending(q, item)));
     };
-    const sectionHead = (key, n) => h_flex().gap(8).items_center().px(6).pt(12).pb(5).font_family(MONO)
-      .child(div().text_size(10).font_semibold().text_color(stationColor(key, t)).child(LABEL[key].toUpperCase()))
+    const sectionHead = (label, n, ink) => h_flex().gap(8).items_center().px(4).pt(8).pb(3).font_family(MONO)
+      .child(div().text_size(10.5).font_semibold().text_color(ink).child(label.toUpperCase()))
       .child(div().flex_1().h(1).bg(t.border))
       .child(div().text_size(10).text_color(t.muted).child(twoDigits(n)));
-    const section = (key) => {
+    const note = (text) => div().px(5).py(6).text_size(11).text_color(t.muted).child(text);
+    const runSection = (key) => {
       if (key === "queue") {
-        if (!queues.length && filter !== key) return [];
-        return [sectionHead(key, counts.queue), ...(queues.length ? queues.map(queue) : [div().px(8).pb(4).text_size(10).text_color(t.dim).child("No queues.")])];
+        if (!queues.length && !filter) return [];
+        return [sectionHead("Queue", counts.queue, t.muted), ...(queues.length ? queues.map(queue) : [note("No queues.")])];
       }
-      // Full buckets keep every grouped run for station counters and the filtered view.
       const full = buckets[key];
       const rows = filter ? full : full.filter((r) => !grouped.has(r.dir));
-      if (key === "running" && counts.running > full.length) {
-        return [sectionHead(key, counts.running), ...rows.map((r) => this.row(r, t)),
-          div().px(8).py(4).text_size(11).text_color(t.muted).child((counts.running - full.length) + " slots reserved by the scheduler")];
-      }
-      if (!rows.length && filter !== key) return [];
-      return [sectionHead(key, counts[key]), ...(rows.length ? rows.map((r) => this.row(r, t)) : [div().px(8).pb(4).text_size(10).text_color(t.dim).child("Nothing in this station.")])];
+      const slots = key === "running" ? Math.max(0, counts.running - full.length) : 0;
+      if (!rows.length && !slots && !filter) return [];
+      const label = !filter && features.length ? "Unlinked · " + LABEL[key] : LABEL[key];
+      const compact = key === "attention" && !filter && !query.trim() && rows.length > 3;
+      const content = (compact ? rows.slice(0, 2) : rows).map((r) => this.row(r, t));
+      if (compact) content.push(link("ff-all-attention", `View all ${counts.attention} runs needing attention ›`,
+        "Show every run needing attention", t, (cx) => { this.filter = "attention"; this.confirm = null; cx.notify(); }));
+      if (slots) content.push(note(slots + " slots reserved by the scheduler"));
+      return [sectionHead(label, rows.length + slots, stationColor(key, t)), ...(content.length ? content : [note("Nothing in this station.")])];
     };
-    const stationsBody = (filter ? [filter] : STATIONS).flatMap(section);
-    const noMatch = !queues.length && !Object.values(counts).some(Boolean);
-    const showFeatures = !filter && features.length > 0;
-    const body = !data
-      ? div().p(10).text_size(11).text_color(t.muted).child("Loading runs…")
-      : showFeatures
-        ? v_flex().gap(1).children([...this.featuresSection(features, t), ...(noMatch ? [] : stationsBody)])
-        : !repos.size
-          ? div().p(10).text_size(11).text_color(t.muted).child("No runs in the last 48 hours. Queue one: agent-queue add \"<task>\"")
-          : noMatch
-            ? div().p(10).text_size(11).text_color(t.muted).child("No runs or queues match.")
-            : v_flex().gap(1).children(stationsBody);
+    const history = features.filter((f) => f.section === "history");
+    const finished = buckets.finished.filter((r) => !grouped.has(r.dir));
+    const searching = !!query.trim();
+    const historyOpen = this.historyOpen || searching;
+    const noMatch = !features.length && !queues.length && !Object.values(counts).some(Boolean);
+    const body = v_flex().gap(5);
+    if (!data) body.child(note("Loading Factory…"));
+    else if (filter) body.children(runSection(filter));
+    else {
+      body.child(h_flex().px(4).pt(6).gap(7).items_center()
+        .child(div().text_size(14).font_semibold().child("Features"))
+        .child(div().flex_1().text_size(11).font_family(MONO).text_color(t.muted).child(features.length ? String(features.length) : ""))
+        .child(icon("ff-setup", this.setup ? "Close" : "+ Feature", (_e, cx) => {
+          this.setup = !this.setup;
+          this.copied = "";
+          cx.notify();
+        }).text_color(t.accent)));
+      if (this.setup) body.child(this.featureSetup(t));
+      else if (!features.length && !searching) body.child(note("Use + Feature to group runs and PRs by chat."));
+      if (noMatch && (searching || this.repo)) body.child(note("No matching features, runs or queues."));
+      for (const [section, label, ink] of [
+        ["attention", "Needs you", t.blocked], ["active", "Active", t.working], ["watch", "Watching", t.accent],
+      ]) {
+        const cards = features.filter((f) => f.section === section);
+        if (cards.length) body.child(sectionHead(label, cards.length, ink)).children(cards.map((f) => this.feature(f, t, queued)));
+      }
+      for (const key of ["running", "attention", "queue", "watch"]) body.children(runSection(key));
+      if (history.length || finished.length) {
+        const totals = [history.length && `${history.length} feature${history.length === 1 ? "" : "s"}`,
+          finished.length && `${finished.length} run${finished.length === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
+        body.child(h_flex().id("ff-history").items_center().px(7).py(7).gap(6).rounded(6).bg(t.raised)
+          .when(!searching, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover)).on_click((_e, cx) => {
+            this.historyOpen = !this.historyOpen;
+            cx.notify();
+          }))
+          .child(div().text_size(12).font_medium().child(searching ? "History" : historyOpen ? "▾  History" : "▸  History"))
+          .child(div().flex_1().min_w(0).text_right().truncate().text_size(11).text_color(t.muted).child(totals)));
+        if (historyOpen) body.children(history.map((f) => this.feature(f, t, queued))).children(finished.map((r) => this.row(r, t)));
+      }
+    }
     const last = data?.at ? new Date(data.at) : null;
     const clock = last ? [last.getHours(), last.getMinutes()].map(twoDigits).join(":") : "";
     /** @type {Click} */
