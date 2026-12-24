@@ -345,6 +345,10 @@ Commands and rules: [`.claude/workflow-panes.md`](.claude/workflow-panes.md). Ro
 
 Outside Herdr, Claude Code runs the planner and reviewer as `role-agent ... -p` and the rest as `pi -p`; Pi runs every role as `pi -p`, one at a time. Called directly as Claude Code subagents (e.g. "use scout to ..."), `scout` is Haiku 5.5, `worker` and `reviewer` are Sonnet 5.6 and `planner` is Opus 5.6.
 
+`role-agent planner --explain -p` previews one-shot routing offline. Omit `-p` for interactive routing. The preview shows local quota skips and marks live checks as pending. Two consecutive capacity or availability failures within five minutes move that backend to the end of the role's default chain for five minutes. It remains a fallback. `ROLE_AGENT_BACKEND` preserves the specified order and a single backend still forces selection.
+
+`~/.agents/repos/.role-agent` (under `AGENT_STATE_DIR` when set) holds the last 64 outcomes at most. Each entry contains a timestamp, role, backend and outcome code. Forced runs, custom models and interactive sessions that replace the launcher leave no history.
+
 After `./install.sh`, run `/reload` in Pi (or start a new session).
 
 ## Commands
