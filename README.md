@@ -379,7 +379,7 @@ Same names and arguments on both platforms.
 
 **Queue.** `agent-queue` keeps a per-repo task queue in `<agent-state root>/queue/` and runs it through `agent-run do`, N at a time, each run in its own worktree:
 
-- `agent-queue add "<task>" [args] [--provider codex|claude|pi]` stores the launcher with the job. New jobs default to Codex when `CODEX_THREAD_ID` is set. Elsewhere the default stays Claude. Existing jobs keep their provider. Runs ship by default, opening a PR watched by `pr-steward`. Use `noship` to skip shipping.
+- `agent-queue add "<task>" [args] [--provider codex|claude|pi]` stores the launcher with the job. The default is Claude. Use `--provider codex` for an individual Codex job. Existing jobs keep their provider. Runs ship by default, opening a PR watched by `pr-steward`. Use `noship` to skip shipping.
 - `agent-queue issues [label]`: queue open GitHub issues labelled `agent` (or the label you give), once each.
 - `agent-queue run [-j N]`: run pending items, 2 at a time by default. Exit codes file them as done, blocked or failed.
 - `agent-queue list`: every item; blocked ones show their question.

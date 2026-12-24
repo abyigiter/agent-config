@@ -122,13 +122,13 @@ esac
     def provider(item):
         return db.execute("SELECT provider FROM job_meta WHERE item=?", (item,)).fetchone()[0]
 
-    old = queue("add", "outside", CODEX_THREAD_ID="")
+    old = queue("add", "default from Codex")
     explicit = queue("add", "override", "--provider", "pi")
     assert provider(old) == "claude" and provider(explicit) == "pi"
     queue("drop", old)
     queue("drop", explicit)
     task = 'literal $(touch "$HOME/injected") ; echo *'
-    first = queue("add", task, "noship")
+    first = queue("add", task, "noship", "--provider", "codex")
     assert provider(first) == "codex"
     queue("dispatch", "once")
     assert state(first) == "pending"
@@ -161,7 +161,7 @@ esac
         eventually(lambda: state(later) == "done")
         assert (home / "started").read_text().splitlines() == [f"$do {task} noship", "$do later"]
         assert not (home / "injected").exists()
-        question = queue("add", "question")
+        question = queue("add", "question", "--provider", "codex")
         eventually(lambda: state(question) == "blocked")
         queue("answer", question, "yes")
         assert queue("dispatch", "drain", "--repo", root.name) == "running"
@@ -172,17 +172,17 @@ esac
         eventually(lambda: queue("dispatch", "status") == "stopped")
     print("ok   singleton, pause, quota retry, literal prompt, later arrival and stop")
 
-    snapshot = queue("add", "snapshot")
+    snapshot = queue("add", "snapshot", "--provider", "codex")
     queue("dispatch", "once")
     following = (home / "next").read_text().strip()
     assert state(snapshot) == "done" and state(following) == "pending"
     queue("drop", following)
     print("ok   one polling cycle leaves new arrivals for the next cycle")
 
-    answered = queue("add", "another question")
+    answered = queue("add", "another question", "--provider", "codex")
     queue("dispatch", "once")
     assert state(answered) == "blocked"
-    held_once = queue("add", "hold-once")
+    held_once = queue("add", "hold-once", "--provider", "codex")
     once = subprocess.Popen(["agent-queue", "dispatch", "once"], cwd=repo, env=env, stdout=subprocess.DEVNULL)
     try:
         eventually((home / "holding").exists)
@@ -197,7 +197,7 @@ esac
     assert state(answered) == "done"
     print("ok   answering during once reports a retryable wake-up failure and drain resumes it")
 
-    broken = queue("add", "broken")
+    broken = queue("add", "broken", "--provider", "codex")
     queue("dispatch", "once")
     assert state(broken) == "failed"
     unknown = queue("add", "unsupported", "--provider", "unknown")
@@ -206,7 +206,7 @@ esac
     assert state(unknown) == "pending" and not (home / "parent").exists()
     assert db.execute("SELECT count(*) FROM captured").fetchone() == claims
     queue("drop", unknown)
-    missing = queue("add", "bad launch")
+    missing = queue("add", "bad launch", "--provider", "codex")
     queue("dispatch", "once", HC_AGENT_MAIN="closed", HC_TERMINAL_ID="t1", error="parent closed unavailable")
     assert state(missing) == "pending" and db.execute("SELECT count(*) FROM captured").fetchone() == claims
     queue("dispatch", "drain", HC_TERMINAL_ID="t1", FAIL_HC="1")
@@ -215,7 +215,7 @@ esac
     assert not (home / "wrong").exists()
     print("ok   failed provider and failed helper release the lease without fallback")
 
-    held = queue("add", "hold")
+    held = queue("add", "hold", "--provider", "codex")
     try:
         queue("dispatch", "start", "-j", "1", HC_AGENT_MAIN="t2", HC_TERMINAL_ID="t1",
               PI_HERDR_ACCOUNT="available", PI_CODING_AGENT_DIR=str(home / "agent dir"), PI_API_KEY="fake-key")
@@ -228,7 +228,7 @@ esac
         assert "fake-key" not in (home / "argv").read_text()
         assert (home / "missed").exists() and not list(root.glob("runs/*/.handoff-*"))
         assert "real worker progress" in (home / "stream").read_text()
-        more = queue("add", "after stop")
+        more = queue("add", "after stop", "--provider", "codex")
         assert queue("dispatch", "stop") == "stopping"
         assert state(held) == "running"
     finally:
@@ -251,7 +251,7 @@ esac
     assert tokens and all(token not in output for token, in tokens)
     print("ok   lease tokens absent from helper, launcher and state argv and failure logs")
 
-    more = queue("add", "recover")
+    more = queue("add", "recover", "--provider", "codex")
     with db:
         db.execute("UPDATE jobs SET state='running' WHERE id=?", (more,))
         db.execute("INSERT INTO leases VALUES(?, 'expired', 0, 'claimed', '')", (more,))

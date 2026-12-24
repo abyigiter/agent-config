@@ -29,7 +29,6 @@ add() {
   local task="${1//$'\n'/ }" id fraction="${EPOCHREALTIME#*.}"; shift
   [[ -n "${task// }" ]] || die "empty task"
   id="$(strftime %Y%m%d-%H%M%S $EPOCHSECONDS)-${fraction[1,6]}"
-  [[ -z "${CODEX_THREAD_ID:-}" ]] || set -- --provider codex "$@"
   queue add "$id" "$task" "${SRC:-}" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" "$@"
 }
 

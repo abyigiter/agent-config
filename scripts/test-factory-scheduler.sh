@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
     base = home / "state"
     env = dict(os.environ, HOME=str(home), AGENT_STATE_DIR=str(base),
                PATH=f"{home}:{Path.cwd()}/bin:{os.environ['PATH']}")
-    for key in ("AGENT_STATE_RUN", "HC_TERMINAL_ID", "HC_AGENT_MAIN", "CODEX_THREAD_ID", "PI_HERDR_ACCOUNT", "FACTORY_CLAIM"):
+    for key in ("AGENT_STATE_RUN", "HC_TERMINAL_ID", "HC_AGENT_MAIN", "PI_HERDR_ACCOUNT", "FACTORY_CLAIM"):
         env.pop(key, None)
 
     def run(repo, *cmd):
