@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 
+from factory_pr import FAILED, Superseded, require_head
 from factory_state import (Blocked, budget_main, check_directory, check_pr, connect, event,
                            pr_lock, project, read_run, update_run)
 
@@ -72,7 +73,7 @@ def default_branches():
     return branches
 
 
-def probe(op, args, key, request):
+def probe(op, args, key, request, steward=False):
     """Return a verified receipt or None. Failed lookups must abort before any mutation."""
     if op == "push":
         branch, sha = args
@@ -104,11 +105,14 @@ def probe(op, args, key, request):
             return {"marker": marker}
     elif op == "rerun":
         run_id, sha = args
-        run = json.loads(output("gh", "run", "view", run_id, "--json", "attempt,headSha"))
+        fields = "attempt,headSha,status,conclusion" if steward else "attempt,headSha"
+        run = json.loads(output("gh", "run", "view", run_id, "--json", fields))
         if run["headSha"] != sha or type(run["attempt"]) is not int or run["attempt"] < 1:
             raise ValueError("workflow head or attempt mismatch")
         if run["attempt"] > request.setdefault("attempt", run["attempt"]):
             return {"attempt": run["attempt"]}
+        if steward and (run["status"] != "completed" or str(run["conclusion"]).upper() not in FAILED):
+            raise Superseded("Workflow is no longer failing")
     else:
         thread = args[0] if op == "resolve" else args[2]
         node = graphql("query($t:ID!){node(id:$t){... on PullRequestReviewThread{isResolved "
@@ -134,6 +138,24 @@ def probe(op, args, key, request):
                 raise ValueError("reply no longer follows the reviewed comment")
             if node["isResolved"]:
                 return {"thread": thread}
+
+
+def guard_steward(op, args, expected, head, fields):
+    if not head:
+        raise ValueError("missing steward head")
+    if op == "push":
+        repo = head.split()[0].split("/pull/")[0].removeprefix("https://github.com/").lower()
+        remote = output("git", "remote", "get-url", "--push", "--all", "origin").lower().removesuffix(".git")
+        if remote not in ("git@github.com:" + repo, "https://github.com/" + repo, "ssh://git@github.com/" + repo):
+            raise ValueError("origin push destination differs from the PR repository")
+    previous = None
+    if op in ("reply", "resolve") and fields.get("steward_post_head") == head:
+        previous = fields.get("steward_post_base")
+    url, branch, sha = require_head(expected, head, previous=previous, push=op == "push",
+                                    run_id=args[0] if op == "rerun" else None)
+    if ((op == "push" and args[0] != branch) or (op == "rerun" and args[1] != sha)
+            or (op == "reply" and url != f"https://github.com/{args[0]}/pull/{args[1]}")):
+        raise ValueError("shipping target differs from the PR")
 
 
 def dispatch(op, args, request, body):
@@ -172,9 +194,11 @@ def dispatch(op, args, request, body):
 
 def ship(root, directory, op, *args):
     check_directory(root, directory)
-    expected = revision = None
+    expected = revision = head = None
     if op == "--expected-pr":
         expected, revision, op, *args = args
+        if op == "--expected-head":
+            head, op, *args = args
         if not expected:
             raise ValueError("missing expected PR")
     if Path(output(str(Path(__file__).with_name("agent-state")), "root")).resolve() != root.resolve():
@@ -218,7 +242,7 @@ def ship(root, directory, op, *args):
         request = json.loads(prior["request"]) if prior else {"dir": directory, "args": args}
         if op == "pr":
             request["sha"] = identity[2]
-        result = probe(op, args, key, request)
+        result = probe(op, args, key, request, steward=head is not None)
         if prior and result is None:
             raise ValueError(f"cannot confirm earlier {op}, inspect before retrying")
         body = None
@@ -228,7 +252,12 @@ def ship(root, directory, op, *args):
                 raise ValueError("empty or invalid body file")
         if expected is not None or op == "pr":
             guards.enter_context(pr_lock(directory))
-            check_pr(read_run(db, directory)[0], expected, revision)
+            fields, _ = read_run(db, directory)
+            check_pr(fields, expected, revision)
+        # Probe first. A workflow's own headSha stays unchanged across PR pushes.
+        # Reject stale work before reserving an action that was never dispatched.
+        if expected is not None and result is None:
+            guard_steward(op, args, expected, head, fields)
         if not prior:
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -242,6 +271,16 @@ def ship(root, directory, op, *args):
                            (key, root.name, op, target, json.dumps(request), time.time()))
                 event(db, "ship.reserved", directory, op=op, key=key)
         if result is None:
+            # SQLite may have waited on another writer. Never hold it during a GitHub lookup.
+            if expected is not None:
+                try:
+                    guard_steward(op, args, expected, head, fields)
+                except BaseException:
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        db.execute("DELETE FROM actions WHERE key=? AND state='reserved'", (key,))
+                        event(db, "ship.released", directory, op=op, key=key)
+                    raise
             result = dispatch(op, args, request, body)
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -258,7 +297,10 @@ def ship(root, directory, op, *args):
 if __name__ == "__main__":
     try:
         print(json.dumps(ship(Path(sys.argv[1]), *sys.argv[2:])))
-    except (Blocked, OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as err:
+    except Superseded as err:
+        print(f"agent-ship: {err}", file=sys.stderr)
+        sys.exit(5)
+    except (Blocked, OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error, subprocess.SubprocessError) as err:
         reason = f"{err.cmd[0]} exited {err.returncode}" if isinstance(err, subprocess.CalledProcessError) else err
         print(f"agent-ship: blocked: {reason}", file=sys.stderr)
         sys.exit(4)

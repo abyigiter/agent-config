@@ -672,7 +672,8 @@ def update_run(db, directory, changes, *, create=False, admitted=False, retiring
         changes["steward_rev"] = str(int(fields.get("steward_rev") or "0") + 1)
         if not fields.get("steward_first_pr"):
             changes["steward_first_pr"] = fields["pr"]
-        for key in ("pr_outcome", "steward", "steward_post", "steward_terminal", "steward_started", "steward_poll"):
+        for key in ("pr_outcome", "pr_status", "steward", "steward_post", "steward_post_head", "steward_post_base",
+                    "steward_terminal", "steward_started", "steward_poll"):
             if fields.get(key):
                 changes.setdefault(key, "")
     if "status" in changes:
