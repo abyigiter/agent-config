@@ -378,13 +378,25 @@ Same names and arguments on both platforms.
 
 `agent-run [--pi] <workflow> "<task>" [args]` runs a whole workflow without a chat: it creates the run dir, prints it, runs the main session as `claude -p` (or `pi -p`), writes `main.log` and `report.md` there, and exits 0 when the run ends done, 4 when it is blocked (the question is in `report.md`; headless runs never wait for an answer), 1 otherwise. Start it from a Herdr terminal and its roles still run as live Herdr helpers. Verified on a real Mac: a headless `/implement` fixed a bug, added its test and passed the Astra review in about 4 minutes.
 
-**Queue.** `agent-queue` keeps a per-repo task queue in `<agent-state root>/queue/` and runs it through `agent-run do`, N at a time, each run in its own worktree:
+**Queue.** `agent-queue` stores jobs in `<agent-state root>/factory.sqlite3` and runs them through `agent-run do`, each in its own worktree.
 
 - `agent-queue add "<task>" [args] [--provider codex|claude|pi]` stores the launcher with the job. The default is Claude. Use `--provider codex` for an individual Codex job. Existing jobs keep their provider. Runs ship by default, opening a PR watched by `pr-steward`. Use `noship` to skip shipping.
 - `agent-queue issues [label]`: queue open GitHub issues labelled `agent` (or the label you give), once each.
 - `agent-queue run [-j N]`: run pending items, 2 at a time by default. Exit codes file them as done, blocked or failed.
 - `agent-queue list`: every item; blocked ones show their question.
 - `agent-queue answer <id> "<answer>"`: write the answer to the run (`answer.md`) and queue it again with `resume`.
+
+**Dependencies.** Save the ID printed by `add`. Repeat `--after <job-id>` before `--` to require every listed job in the same repo to finish successfully.
+
+```sh
+api=$(agent-queue add "Update the API")
+ui=$(agent-queue add "Update the UI")
+agent-queue add "Check the integration" --after "$api" --after "$ui"
+```
+
+`agent-queue list` and the Factory board show each unmet prerequisite by ID and state. A dependent stays pending without taking a slot while independent jobs run. Answer a blocked prerequisite with `agent-queue answer`. Its dependents become eligible only after the resumed job finishes and its helper exits. A failed or dropped prerequisite keeps dependents pending. Drop and re-add those dependents with the replacement ID. Use `agent-queue run` or the dispatcher to pick up eligible jobs.
+
+The first successful add with `--after` upgrades that repo to Factory schema 3. Upgrade and restart older runners before using dependencies. Older readers reject the new schema. Existing queues stay on their current schema until a write requires an upgrade.
 
 **Local dispatcher.** Opt in from the Git checkout where you want jobs to run. One dispatcher owns this repo's queue across worktrees. It never starts other repos, installs a service or merges PRs.
 

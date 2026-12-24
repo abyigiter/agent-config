@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (home / name).write_text("#!/bin/sh\nset -eu\n" + script)
         (home / name).chmod(0o755)
 
+    fake("herdr-app", 'echo "{}"')
     fake("claude", 'touch "$HOME/wrong"; exit 1')
     fake("pi", 'touch "$HOME/wrong"; exit 1')
     for name in ("zsh", "python3"):
@@ -216,6 +217,23 @@ esac
     print("ok   failed provider and failed helper release the lease without fallback")
 
     held = queue("add", "hold", "--provider", "codex")
+    for flags, error in [
+        (["--after"], "needs a value"),
+        (["--after", "../outside"], "invalid dependency"),
+        (["--after=typo"], "use --after"),
+        (["--after", held, "--after", "missing"], "unknown dependency"),
+        (["--after", held, "--after", held], "duplicate dependency"),
+    ]:
+        queue("add", "invalid", *flags, ok=False, error=error)
+    assert not db.execute("SELECT 1 FROM jobs WHERE task='invalid'").fetchone()
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+
+    def reason(item):
+        board = json.loads(subprocess.check_output(["factory-board"], cwd=repo, env=env, text=True))
+        wait = next(j["reason"] for j in board["queues"][0]["pending_items"] if j["id"] == item)
+        assert wait and wait in queue("list")
+        return wait
+
     try:
         queue("dispatch", "start", "-j", "1", HC_AGENT_MAIN="t2", HC_TERMINAL_ID="t1",
               PI_HERDR_ACCOUNT="available", PI_CODING_AGENT_DIR=str(home / "agent dir"), PI_API_KEY="fake-key")
@@ -228,7 +246,18 @@ esac
         assert "fake-key" not in (home / "argv").read_text()
         assert (home / "missed").exists() and not list(root.glob("runs/*/.handoff-*"))
         assert "real worker progress" in (home / "stream").read_text()
-        more = queue("add", "after stop", "--provider", "codex")
+        more = queue("add", "after stop", "--provider", "codex", "--after", held)
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert f"{held} (running)" in reason(more)
+        # Simulate a pre-upgrade connection using the old claim SQL.
+        try:
+            db.execute("UPDATE jobs SET state='running' WHERE id=?", (more,))
+        except sqlite3.IntegrityError as err:
+            assert "unfinished dependency" in str(err)
+        else:
+            raise AssertionError("old runner bypassed dependency")
+        queue("run", error=f"{held} (running)")
+        assert state(more) == "pending"
         assert queue("dispatch", "stop") == "stopping"
         assert state(held) == "running"
     finally:
@@ -259,3 +288,49 @@ esac
     eventually(lambda: queue("dispatch", "status") == "stopped")
     assert state(more) == "done" and not db.execute("SELECT * FROM leases").fetchall()
     print("ok   on-demand drain recovers a prelaunch crash and exits")
+
+    parent = queue("add", "question again", "--provider", "codex")
+    child = queue("add", "middle", "--provider", "codex", "--after", parent)
+    peer = queue("add", "independent", "--provider", "codex")
+    last = queue("add", "last", "--after", child, "--provider", "codex", "--after", peer,
+                 "--", "--after", "literal")
+    wait = reason(last)
+    assert f"{child} (pending)" in wait and f"{peer} (pending)" in wait
+    queue("run", "-j", "2")
+    assert state(peer) == "done" and state(parent) == "blocked"
+    assert f"{parent} (blocked)" in reason(child)
+    assert db.execute("SELECT count(*) FROM jobs WHERE id IN (?,?) AND state='pending' AND run=''",
+                      (child, last)).fetchone()[0] == 2
+    queue("answer", parent, "yes")
+    assert f"{parent} (pending)" in reason(child)
+    queue("dispatch", "drain", "-j", "2")
+    eventually(lambda: queue("dispatch", "status") == "stopped")
+    assert all(state(j) == "done" for j in (parent, child, last))
+    assert (home / "started").read_text().splitlines()[-3:] == [
+        "$do question again resume", "$do middle", "$do last --after literal"]
+    print("ok   chain and fan-in wait across block, answer and drain while independent work runs")
+
+    doomed = queue("add", "broken parent", "--provider", "codex")
+    stuck = queue("add", "dependent", "--after", doomed, "--provider", "codex")
+    queue("dispatch", "once", "-j", "1")
+    assert state(doomed) == "failed" and f"{doomed} (failed)" in reason(stuck)
+    queue("drop", doomed)
+    assert f"{doomed} (dropped)" in reason(stuck)
+    queue("run", error=f"{doomed} (dropped)")
+    assert state(stuck) == "pending"
+    # Reusing a dropped ID could close a cycle or silently satisfy a stale edge.
+    result = subprocess.run(["python3", "-B", BIN / "factory_queue.py", root, "add", doomed, "reuse",
+                             "", repo, "--after", stuck], cwd=repo, env=env, capture_output=True, text=True)
+    assert result.returncode and "cannot reuse" in result.stderr
+    downstream = queue("add", "downstream", "--after", stuck, "--provider", "codex")
+    assert f"{doomed} (dropped)" in reason(downstream)
+    # A damaged graph must fail closed without stopping unrelated admissions.
+    indirect = queue("add", "indirect", "--after", downstream, "--provider", "codex")
+    db.execute("INSERT INTO job_dependencies VALUES(?,?)", (stuck, downstream))
+    assert "cyclic dependency" in reason(stuck)
+    assert reason(indirect) == f"blocked by upstream cycle via {downstream}"
+    queue("add", "cycle", "--after", stuck, ok=False, error="cyclic dependency")
+    free = queue("add", "free", "--provider", "codex", "--after", last)
+    queue("run", "-j", "1", error="cyclic dependency")
+    assert state(free) == "done" and state(stuck) == state(downstream) == "pending"
+    print("ok   failed, dropped and cyclic prerequisites keep only the affected jobs pending")

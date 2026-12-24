@@ -1,7 +1,8 @@
 #!/usr/bin/env zsh
 # Per-repo SQLite queue. Each task runs in a Herdr helper or headless via agent-run.
 #   agent-queue recover                    repair run snapshots and reconcile expired leases
-#   agent-queue add "<task>" [args...]     queue a task; args go to the workflow (runs ship by default: an open PR plus pr-steward)
+#   agent-queue add "<task>" [--after <job-id>] [args...]  queue a task; args go to the workflow (runs ship by default: an open PR plus pr-steward)
+#                                           repeat --after <job-id> to wait for successful jobs in this repo
 #                                           repeat --files <path> to declare files, --provider codex|claude|pi for execution and quota checks
 #                                           --max-seconds <n> --max-retries <n> --max-reviews <n> --max-usd <n>
 #   agent-queue issues [label]             queue open GitHub issues with that label (default agent), once each

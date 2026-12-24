@@ -185,8 +185,8 @@ for root, snap in snapshots.items():
             continue
         m = meta.get(jid)
         provider = m["provider"] if m else PROVIDER_DEFAULT
-        reason = unavailable or defer_reason(limits, running_jobs, global_running, capacity.get(root, 0),
-                                            paused, m, provider)
+        reason = job.get("dependency_reason") or unavailable or defer_reason(
+            limits, running_jobs, global_running, capacity.get(root, 0), paused, m, provider)
         pending_items.append({"id": jid, "task": job["task"], "revision": job.get("revision", "0"),
                               "reason": reason, "bound": bool(job.get("run")),
                               "budget": budget_view(snap["budgets"].get(job["run"]), m)})
