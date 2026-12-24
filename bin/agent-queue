@@ -10,16 +10,24 @@
 #   agent-queue run [-j N]                 local limit 2, plus {"global":4,"per_repo":2} in <state base>/factory.json
 #   agent-queue dispatch start|stop|status  control the local dispatcher for this checkout
 #   agent-queue dispatch once [-j N]        process one pending snapshot in the foreground
-#   agent-queue dispatch drain [-j N]       background drain, then exit
+#   agent-queue dispatch drain [-j N] [--job ID]   background drain, optionally limited to one pending job
 #   agent-queue answer <id> "<answer>"     write the answer into the blocked run and queue it again with resume
 #   agent-queue drop <id>                  remove a pending, blocked or failed item
 #   agent-queue pause                      stop admitting new work in this repo (running jobs finish)
 #   agent-queue resume                     allow new work again (launches nothing)
 #   agent-queue drop-pending <id> <repo> <task> <revision>   remove the pending job shown on the board
+#   agent-queue manager assign <repo> "<task>" [args...]      queue and dispatch a job in another repository (explicit path, key or unique checkout basename)
+#   agent-queue manager start <repo> <id>                     retry the scoped dispatcher for one pending job
+#   agent-queue manager answer <repo> <id> "<answer>"         answer a blocked job and resume only it
+#   agent-queue manager list [<repo>]                         read-only overview of every repo, or one repo's queue
 set -euo pipefail
 usage() { sed -n '/^#   agent-queue/s/^#   //p' "$0" >&2; exit 2; }
 die() { print -u2 "agent-queue: $*"; exit 1; }
 here="${0:A:h}"
+if [[ "${1:-}" == manager ]]; then
+  shift
+  exec python3 -B "$here/factory_manager.py" "$@"
+fi
 root="$("$here/agent-state" root)"
 q="$root/queue"
 zmodload zsh/datetime

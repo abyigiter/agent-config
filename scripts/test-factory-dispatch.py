@@ -334,3 +334,137 @@ esac
     queue("run", "-j", "1", error="cyclic dependency")
     assert state(free) == "done" and state(stuck) == state(downstream) == "pending"
     print("ok   failed, dropped and cyclic prerequisites keep only the affected jobs pending")
+
+    # Manage two repos from an unrelated checkout. Reuse the fake providers and Herdr above.
+    arena = home / "manager"
+    api = home / "api"
+    for path in (arena, api):
+        path.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=path, env=env, check=True)
+
+    def manage(*args, **kwargs):
+        return queue("manager", *args, cwd=arena, HC_AGENT_MAIN="t1", **kwargs)
+
+    def settled(checkout, item, expected):
+        eventually(lambda: queue("dispatch", "status", cwd=checkout) == "stopped")
+        with sqlite3.connect(base / checkout.name.replace(" ", "_") / "factory.sqlite3") as connection:
+            status, directory = connection.execute("SELECT state,run FROM jobs WHERE id=?", (item,)).fetchone()
+            assert status == expected, (status, directory)
+            if directory:
+                assert Path(directory).is_relative_to(base / checkout.name.replace(" ", "_"))
+            return directory
+
+    manage("assign", "missing", "x", ok=False, error="unknown repository")
+    manage("assign", str(other), "x", ok=False, error="different repository")
+    manage("assign", str(api), "x", ok=False, error="main chat", HC_AGENT_ROLE="worker")
+    manage("assign", str(api), "/code-review high 42 --comment", ok=False, error="review commands")
+    queue("manager", "assign", str(api), "x", cwd=arena, ok=False, error="live Herdr parent")
+    assert not (base / "api").exists()
+    assert not manage("list", str(api)) and not (base / "api").exists()
+    blocked = manage("assign", str(api), "question", "--provider", "codex").split()[0]
+    directory = settled(api, blocked, "blocked")
+    assert (home / "parent").read_text().strip() == "t1"
+    assert f"--cwd {api}" in (home / "argv").read_text()
+    assert blocked in manage("list", "api")
+    competing = queue("add", "older", "--provider", "codex", cwd=api)
+    manage("answer", "api", blocked, "yes")
+    assert settled(api, blocked, "done") == directory
+    settled(api, competing, "pending")
+    assert (Path(directory) / "answer.md").read_text().strip() == "yes"
+
+    leftover = queue("add", "leftover", "--provider", "codex")
+    queue("dispatch", "drain", "--job", "", ok=False, error="needs a job ID")
+    queue("dispatch", "once", "--job", leftover, ok=False, error="only valid")
+    scoped = manage("assign", repo.name, "scoped target", "--provider", "codex").split()[0]
+    settled(repo, scoped, "done")
+    assert state(leftover) == "pending"
+    assert (home / "started").read_text().splitlines()[-1] == "$do scoped target"
+    summary = manage("list")
+    assert blocked in summary and scoped in summary and not (base / "manager").exists()
+    board = json.loads(subprocess.check_output(["factory-board"], cwd=arena, env=env, text=True))
+    done = {r["queue"]["id"] for r in board["runs"] if r.get("queue") and r["queue"]["state"] == "done"}
+    assert {scoped, blocked} <= done
+    manage("start", "api", leftover, ok=False, error="no such job")
+    queue("pause")
+    manage("start", root.name, leftover)
+    settled(repo, leftover, "pending")
+    queue("resume")
+    manage("start", root.name, leftover)
+    settled(repo, leftover, "done")
+    review = queue("add", "/code-review high 42 --comment")
+    manage("start", root.name, review, ok=False, error="review commands")
+    assert state(review) == "pending"
+    queue("drop", review)
+
+    (home / "release-once").unlink()
+    (home / "holding").unlink()
+    running = queue("add", "hold-once", "--provider", "codex")
+    foreground = subprocess.Popen(["agent-queue", "run", "-j", "1"], cwd=repo, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        eventually((home / "holding").exists)
+        manage("assign", root.name, "wrong runner", "--after", running, ok=False, error="dispatcher busy")
+        assert "wrong runner" not in manage("list", root.name)
+    finally:
+        (home / "release-once").touch()
+        assert foreground.wait(timeout=15) == 0
+
+    queue("dispatch", "start", cwd=api)
+    try:
+        manage("assign", "api", "wrong parent", ok=False, error="dispatcher busy")
+        assert "wrong parent" not in manage("list", "api")
+    finally:
+        queue("dispatch", "stop", cwd=api)
+        eventually(lambda: queue("dispatch", "status", cwd=api) == "stopped")
+    print("ok   manager isolates targets and answers, respects pause and skips unrelated pending jobs")
+
+    # Direct runs can be the only record of a checkout. Identical folder names are not unique keys.
+    for owner in ("first", "second"):
+        path = home / owner / "backend"
+        path.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=path, env=env, check=True)
+        subprocess.run(["git", "remote", "add", "origin", f"git@example.invalid:{owner}/backend.git"],
+                       cwd=path, env=env, check=True)
+        directory = subprocess.check_output(["agent-state", "run", "do", "historic"], cwd=path, env=env,
+                                            text=True).strip()
+        subprocess.run(["agent-state", "set", directory, "status=done", f"worktree={path}/.worktree/topic"],
+                       cwd=path, env=env, check=True)
+        if owner == "first":
+            assert not manage("list", "backend")
+            foreign = home / "clone" / "backend"
+            foreign.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], cwd=foreign, env=env, check=True)
+            subprocess.run(["git", "remote", "add", "origin", "git@example.invalid:first/backend.git"],
+                           cwd=foreign, env=env, check=True)
+            manage("assign", str(foreign), "wrong clone", ok=False, error="different repository")
+    manage("assign", "backend", "ambiguous", ok=False, error="ambiguous checkout")
+    assert not manage("list", "first-backend")
+    path.rename(path.with_name("moved"))
+    manage("assign", "second-backend", "stale", ok=False, error="not a git checkout")
+    print("ok   manager validates checkout history and rejects ambiguous or stale targets")
+
+    alias = home / "alias" / "api"
+    alias.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=alias, env=env, check=True)
+    subprocess.run(["git", "remote", "add", "origin", "git@example.invalid:team/api.git"], cwd=alias,
+                   env=env, check=True)
+    queue("add", "other api", cwd=alias)
+    manage("assign", "api", "ambiguous key", ok=False, error="ambiguous checkout")
+    assert blocked in manage("list", str(api))
+
+    legacy = home / "legacy"
+    legacy.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=legacy, env=env, check=True)
+    old_queue = base / "legacy/queue"
+    (old_queue / "pending").mkdir(parents=True)
+    (old_queue / "repo").write_text(str(legacy))
+    (old_queue / "pending/old").write_text("legacy work\nargs=\n")
+    fake("claude", 'agent-state set "$AGENT_STATE_RUN" status=done')
+    manage("start", "legacy", "old")
+    settled(legacy, "old", "done")
+    print("ok   manager starts legacy pending jobs and refuses incompatible active dispatchers")
+
+    (base / "unreadable").mkdir()
+    (base / "unreadable/factory.sqlite3").write_text("invalid database" * 32)
+    manage("assign", root.name, "incomplete", ok=False, error="Give the checkout path")
+    assert scoped in manage("list", str(repo))
