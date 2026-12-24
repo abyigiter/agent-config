@@ -194,6 +194,23 @@ steward[2]="$("$here/bin/agent-state" get "$steward_run" steward_rev)"
 STATE_BIN="$here/bin/agent-state" STEWARD_RUN="$steward_run" SWITCH_AT=ls hca "${steward[@]}"
 check "reassignment during discovery prevents a new helper" '[[ $rc != 0 && $(count "^run ") == 0 ]] && grep -q "PR changed" "$F/stderr"'
 
+reset
+review_dir="$(cd "$F" && "$here/bin/agent-state" run implement review)"
+echo "fenced json block" >"$review_dir/prompt.md"
+for passed in false true; do
+  printf '%s\n' '```json' '{"role":"reviewer","status":"ok","verdict":"OK","ac":[{"id":"AC1","pass":'"$passed"'}]}' '```' >"$F/correction"
+  hca reviewer "$review_dir/prompt.md" "$F/out.md" -- true
+  [[ $rc == 0 ]]
+done
+printf '%s\n' '```json' '{"role":"reviewer","status":"blocked","blocker":"bug","verdict":"BLOCK"}' '```' >"$F/correction"
+hca reviewer "$review_dir/prompt.md" "$F/out.md" -- true
+[[ $rc == 0 ]]
+"$here/bin/agent-stats" --run "$review_dir" --json | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["run"]["reviews"] == ["AC_FAIL", "OK", "BLOCK"] and not data["summary"]["accepted"], data'
+echo "ok   first review survives report overwrite and a failed criterion overrides OK"
+reset
 d="$(cd "$F" && "$here/bin/agent-state" run implement task)"
 python3 - "$d" <<'PY'
 from pathlib import Path

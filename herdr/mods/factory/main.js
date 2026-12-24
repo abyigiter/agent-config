@@ -9,6 +9,8 @@ const EVERY = 15 * 1000;
 const STORE = "factory.board";
 const MONO = "Geist Mono";
 const twoDigits = (n) => String(n).padStart(2, "0");
+const duration = (seconds) => seconds == null ? "—" : seconds < 60 ? Math.round(seconds) + "s" : Math.round(seconds / 60) + "m";
+const usd = (value) => value == null ? "—" : "$" + value.toFixed(2);
 /** @returns {import("gpui-kit").Color} */
 const tint = (ink) => `#${ink.slice(1, 7)}19`;
 const AMBER = "#ffbb46";
@@ -64,6 +66,12 @@ const jump = (r, t) => div().id(`fb-go-${r.dir}`).flex_none().px(6).h(20).flex()
 export default class Factory extends View {
   init(_p, cx) {
     const p = props() ?? {};
+    this.analytics = !!p.analytics;
+    if (this.analytics) {
+      this.handle = cx.focus_handle();
+      if (!checking()) this.loadStats(cx);
+      return;
+    }
     this.dialog = !!p.start;
     this.busy = Object.create(null);
     if (this.dialog) {
@@ -256,6 +264,7 @@ export default class Factory extends View {
         .child(h_flex().flex_1().min_w(0).justify_end().overflow_hidden()
           .child(image("mods/factory/line.svg").w(232).max_w_full().h(80)))
         .child(v_flex().gap(5).flex_none()
+          .child(icon("fb-analytics", "Stats", () => openOverlay({ mod: "factory", kind: "dialog", width: 744, height: 0.81, modal: true, props: { analytics: true } })))
           .child(icon("fb-refresh", this.loading ? "⋯" : "↻", (_e, cx) => this.refresh(cx)))
           .child(icon("fb-expand", "⤢", () => run("tab.new", { name: "Factory", mod: "factory" })))))
       .child(h_flex().flex_none().flex_wrap().bg(t.background).border_b(1).border_color(t.border)
@@ -289,6 +298,95 @@ export default class Factory extends View {
     });
   }
 
+  loadStats(cx, spend = false) {
+    if (this.statsBusy) return;
+    this.statsBusy = true;
+    this.statsError = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const args = this.analytics ? ["7"] : ["--run", this.r.dir];
+        const result = await exec("agent-stats", [...args, "--json", ...(spend ? ["--spend"] : [])], { timeout: 45000 });
+        if (result.code) throw new Error(result.stderr.trim().split("\n").pop() || "Cannot load metrics");
+        this.stats = JSON.parse(result.stdout);
+      } catch (e) {
+        this.statsError = String(e?.message ?? e);
+      } finally {
+        this.statsBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  metrics(t) {
+    const data = this.stats;
+    const section = (title) => div().pt(5).text_size(10).font_family(MONO).text_color(t.muted).child(title);
+    const note = (text) => div().text_size(11).text_color(t.muted).child(text);
+    const action = (id, text, spend) => div().id(id).rounded(6).px(10).py(6).bg(t.raised).cursor_pointer()
+      .text_size(11).text_color(t.foreground).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.loadStats(cx, spend)).child(this.statsBusy ? "Loading…" : text);
+    const body = v_flex().w_full().gap(12);
+    if (this.statsError) body.child(note(this.statsError));
+    if (!data) return body.child(action("fb-retry-stats", "Retry", false));
+    const s = data.summary;
+    if (!s.runs) return body.child(note("No runs started in this period."));
+    const times = this.analytics ? s : data.run.time;
+    const metric = (name, value) => v_flex().flex_1().min_w(0).p(11).gap(5).rounded(7).bg(t.raised)
+      .child(note(name)).child(div().font_family(MONO).text_size(17).font_semibold().child(String(value)));
+    body.child(section(this.analytics ? "COMPLETED RUNS  /  MEDIAN TIME" : "RUN TIME"))
+      .child(h_flex().gap(8)
+        .child(metric("Execution", duration(times?.active)))
+        .child(metric("Blocked / retry", duration(times?.waiting)))
+        .child(metric("Before launch", duration(times?.queue)))
+        .child(metric(this.analytics ? "Timed / done" : "Review reports", this.analytics ? s.timed + " / " + (s.status.done || 0) : this.r.detail?.reviews.length ?? "—")))
+      .child(note("Execution counts time in running state. PR monitoring is excluded. Dashes indicate missing history."));
+    const cost = data.spend;
+    body.child(h_flex().items_center().justify_between().child(section("MATCHED HELPER SPEND  /  PARTIAL"))
+      .child(action("fb-spend", cost ? "Refresh spend" : "Load spend", true)))
+      .child(note("Matches local Claude and Pi helper sessions with CodeBurn. Main sessions, ambiguous matches and other providers are excluded."));
+    if (cost) body.child(note(cost.usd == null ? cost.error || "No matching helper sessions found." :
+      usd(cost.usd) + " across " + cost.sessions + (cost.sessions === 1 ? " session" : " sessions") +
+        (this.analytics ? " · " + cost.matched + " of " + s.runs + " runs covered" : "")));
+    if (this.analytics) {
+      const cell = (value, width) => div().w(width).text_size(11).font_family(MONO).child(String(value));
+      const row = (name, total, done, blocks, replans, active) => h_flex().gap(6).items_center().py(7).border_b(1).border_color(t.border)
+        .child(div().flex_1().truncate().text_size(11.5).child(name))
+        .child(cell(total, 48)).child(cell(done, 48)).child(cell(blocks, 64)).child(cell(replans, 72)).child(cell(active, 64));
+      body.child(v_flex().child(row("Workflow", "Runs", "Done", "BLOCKs", "Replans", "Active"))
+        .children(Object.entries(data.workflows).map(([name, w]) =>
+          row(name, w.runs, w.status.done || 0, w.blocks, w.replanned, duration(w.active)))));
+    }
+    body.child(section("REVIEW QUALITY"))
+      .child(note(s.reviewed ? s.accepted + " of " + s.reviewed + " passed on the first recorded review · " +
+        s.ac_failed + " missed criteria · " + s.review_blocks + " other blocks" : "No first-review decisions recorded. Older reports do not establish review order."))
+      .child(note(s.blocks + " saved BLOCK reports · " + s.replanned + " replanned · " + (s.outcomes.merged || 0) + " merged"));
+    if (cost?.usd == null) return body;
+    body.child(section("SPEND BREAKDOWN"));
+    if (this.analytics && cost.merged) body.child(note(usd(cost.per_merged) + " per merged PR · " + cost.merged + " matched"));
+    for (const key of this.analytics ? ["roles", "models", "workflows", "repos"] : ["roles", "models"]) {
+      body.child(section(key.toUpperCase()));
+      body.child(v_flex().gap(7).children(Object.entries(cost[key]).map(([name, value]) =>
+        h_flex().gap(10).items_center()
+          .child(div().flex_1().truncate().text_size(11.5).child(name))
+          .child(div().w(180).h(5).rounded(3).bg(t.raised)
+            .child(div().w(180 * value / (cost.usd || 1)).h(5).rounded(3).bg(t.accent)))
+          .child(div().w(72).font_family(MONO).text_size(11).child(usd(value))))));
+    }
+    return body;
+  }
+
+  renderStats() {
+    const t = palette();
+    return v_flex().id("fb-stats").track_focus(this.handle).size_full().bg(t.popover).text_color(t.foreground)
+      .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); } })
+      .child(h_flex().flex_none().items_center().px(22).py(16).gap(12)
+        .child(div().text_size(17).font_semibold().child("Factory stats"))
+        .child(div().flex_1().text_size(11).text_color(t.muted).child("Last 7 days · All repositories"))
+        .child(div().id("fb-stats-close").cursor_pointer().text_size(11).px(10).py(6).rounded(6).bg(t.raised)
+          .on_click(() => closeOverlay(props().overlay)).child("Close")))
+      .child(div().flex_1().min_h(0).bg(t.background).overflow_y_scrollbar().child(v_flex().px(22).py(16).child(this.metrics(t))));
+  }
+
   renderDialog(cx) {
     const t = palette();
     const r = this.r;
@@ -307,7 +405,11 @@ export default class Factory extends View {
     const tab = (key, count) => h_flex().id("fb-tab-" + key).items_center().gap(6).h(36).px(10)
       .cursor_pointer().text_size(11.5).font_medium().text_color(this.section === key ? t.foreground : t.muted)
       .border_b(2).border_color(this.section === key ? ink : t.popover).hover((s) => s.text_color(t.foreground))
-      .on_click((_e, cx) => { this.section = key; cx.notify(); }).child(key)
+      .on_click((_e, cx) => {
+        this.section = key;
+        if (key === "Metrics" && !this.stats?.spend) this.loadStats(cx);
+        cx.notify();
+      }).child(key)
       .when(count != null, (el) => el.child(div().font_family(MONO).text_size(10).text_color(t.dim).child(String(count))));
     const md = (id, text) => TextView.markdown(id, text).selectable().raw_html(false).scrollable(false)
       .on_link_click((url) => { if (/^https?:\/\//i.test(url)) exec("open", [url]); });
@@ -317,6 +419,7 @@ export default class Factory extends View {
       .child(div().flex_1().min_w(0).text_size(11).font_family(MONO).child(String(value)));
     const body = v_flex().w_full().gap(12).px(22).py(16);
     if (!d) body.child(note(this.err ? "Run details unavailable." : "Loading run details…"));
+    else if (this.section === "Metrics") body.child(this.metrics(t));
     else if (this.section === "Report") {
       if (d.report) body.child(md("fb-report", d.report));
       else body.child(note(r.status === "running" ? "Work in progress. The closing report will appear here." : "No closing report was saved."));
@@ -382,7 +485,7 @@ export default class Factory extends View {
           .when(!!facts(r), (el) => el.child(note(facts(r))))
           .when(!!checks.length, (el) => el.child(div().text_size(11).text_color(passed === checks.length ? "#60bd91" : t.working)
             .child(passed + "/" + checks.length + (d?.partial_checks ? " shown checks passed" : " checks passed")))))
-        .child(h_flex().gap(7).child(tab("Report")).child(tab("Reviews", reviews.length)).child(tab("Checks", checks.length)).child(tab("Run details"))))
+        .child(h_flex().gap(7).child(tab("Report")).child(tab("Reviews", reviews.length)).child(tab("Checks", checks.length)).child(tab("Metrics")).child(tab("Run details"))))
       .child(div().id("fb-scroll-" + this.section + this.review).flex_1().min_h(0).bg(t.background).overflow_y_scrollbar().child(body))
       .child(v_flex().flex_none().px(20).py(12).gap(6).child(controls)
       .child(h_flex().flex_wrap().gap(8).justify_end()
@@ -396,6 +499,7 @@ export default class Factory extends View {
   }
 
   render(cx) {
+    if (this.analytics) return this.renderStats();
     return this.dialog ? this.renderDialog(cx) : this.renderPanel();
   }
 }

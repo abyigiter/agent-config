@@ -285,10 +285,18 @@ if [[ "$prompt" == *'fenced json block'* ]] && ! result="$("$validator" "$out" s
   fi
 fi
 # Time per role, summed over rounds, in the run's state.md (when the prompt lives in a run dir).
-if [[ -f "$run_dir/state.md" ]] && command -v agent-state >/dev/null; then
+if [[ -f "$run_dir/state.md" ]]; then
   k="${role//-/_}_secs"
-  prev="$(agent-state get "$run_dir" "$k" 2>/dev/null || true)"
-  "${0:A:h}/agent-state" set "$run_dir" "${guarded_set[@]}" "$k=$(( ${prev:-0} + SECONDS - started ))" 2>/dev/null || true
+  prev="$("${0:A:h}/agent-state" get "$run_dir" "$k" 2>/dev/null || true)"
+  metrics=("$k=$(( ${prev:-0} + SECONDS - started ))")
+  # Save the decision with the timing event before a subsequent pass overwrites this file.
+  if [[ "$role" == reviewer* && ( "$result" == ok || "$result" == blocked ) ]]; then
+    verdict="$("$validator" "$out" verdict 2>/dev/null || true)"
+    [[ "$result" == ok || "$verdict" == BLOCK ]] || verdict=""
+    if "$validator" "$out" ac 2>/dev/null | grep -q ' fail$'; then verdict=AC_FAIL; fi
+    [[ -z "$verdict" ]] || metrics+=("review_result=$verdict")
+  fi
+  "${0:A:h}/agent-state" set "$run_dir" "${guarded_set[@]}" "${metrics[@]}" 2>/dev/null || true
 fi
 blocked="$(grep -E '^[[:space:]*_`-]*Blocked:' "$out" | tail -1 | sed -E 's/^[^B]*//; s/[`*_]//g' || true)"
 if [[ -n "$blocked" && ! "$blocked" =~ '^Blocked: *(none|no|n/a)\.? *$' ]]; then

@@ -31,6 +31,7 @@ echo "== hc-agent"
 
 echo "== agent-state"
 ./scripts/test-agent-state.sh || fail=1
+python3 -B scripts/test-agent-stats.py || fail=1
 
 echo "== agent-run"
 ./scripts/test-agent-run.sh || fail=1
