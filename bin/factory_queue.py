@@ -8,11 +8,11 @@ import subprocess
 import sys
 import time
 
-from factory_state import (STATES, abandon_stale, admission, atomic_file, bind_budget, check_directory,
-                           connect, defer_reason, event, helpers_active, is_paused, live,
-                           local_runs_jobs, main_active, parse_meta, pending_revision, pi_provider, project,
-                           PROVIDER_DEFAULT, quota_exhausted, read_run, running_capacity, running_declarations,
-                           snapshot, update_run)
+from factory_state import (PROVIDER_DEFAULT, STATES, abandon_stale, admission, atomic_file, bind_budget,
+                           board_snapshot, check_directory, connect, defer_reason, dependency_order, dependency_reasons,
+                           event, helpers_active, is_paused, live, local_runs_jobs, main_active, migrate_v3,
+                           parse_meta, pending_revision, pi_provider, project, quota_exhausted, read_run,
+                           running_capacity, running_declarations, update_run)
 
 TTL = 60
 
@@ -38,6 +38,25 @@ def bind_checkout(db):
         raise ValueError(f"queue belongs to a different repository: {expected}")
     if not owner:
         event(db, "queue.owner", common_dir=current)
+
+
+def validate_dependencies(db, item, after):
+    for parent in after:
+        if parent == item:
+            raise ValueError(f"cyclic dependency on {item}")
+        if not db.execute("SELECT 1 FROM jobs WHERE id=?", (parent,)).fetchone():
+            raise ValueError(f"unknown dependency {parent}")
+    # Edges only point to existing jobs. Never reconnect an edge to a reused ID.
+    if db.execute("PRAGMA user_version").fetchone()[0] == 3:
+        if db.execute("SELECT 1 FROM job_dependencies WHERE prerequisite=?", (item,)).fetchone():
+            raise ValueError(f"cannot reuse dependency ID {item}")
+        if after:
+            _, cyclic = dependency_order(db)
+            for parent in after:
+                if parent in cyclic:
+                    raise ValueError(f"cyclic dependency on {parent}")
+    elif after:
+        migrate_v3(db)
 
 
 def move(db, item, state, rc=None, reason=""):
@@ -69,6 +88,9 @@ def admit(root, item, *, launch=False):
         if not db.execute("SELECT 1 FROM jobs WHERE id=? AND state='pending'", (item,)).fetchone():
             return ""
         runs, jobs = local_runs_jobs(db)
+        reason = dependency_reasons(db, jobs).get(item)
+        if reason:
+            return "DEFER " + reason
         per_repo = running_capacity(runs, jobs)
         job_meta = {row["item"]: dict(row) for row in db.execute("SELECT * FROM job_meta")}
         running = running_declarations(runs, jobs, job_meta)
@@ -196,13 +218,16 @@ def transition(db, root, cmd, item, *args):
 
 def main(root, cmd, *args):
     if cmd == "list":
-        runs, jobs, _ = snapshot(root)
+        snap = board_snapshot(root)
+        runs, jobs = snap["runs"], snap["jobs"]
         for state in STATES:
             for item in sorted(jobs, reverse=True):
                 job = jobs[item]
                 if job["state"] != state:
                     continue
                 print(f"{item}  {state}  {job['task'][:90]}")
+                if state == "pending" and job.get("dependency_reason"):
+                    print("    " + job["dependency_reason"])
                 if state != "blocked" or job["run"] not in runs:
                     continue
                 check_directory(root, job["run"])
@@ -262,16 +287,20 @@ def main(root, cmd, *args):
             bind_checkout(db)
         if cmd == "add":
             item, task, src, checkout, *flags = args
-            meta = parse_meta(flags)
+            meta = parse_meta(flags, queue=True)
             if src and db.execute("SELECT 1 FROM jobs WHERE src=?", (src,)).fetchone():
                 return
+            after = meta["after"]
+            validate_dependencies(db, item, after)
             db.execute("UPDATE checkout SET path=?", (checkout,))
             db.execute("INSERT INTO jobs(id,state,task,args,src,run,rc) VALUES(?,'pending',?,?,?,'',NULL)",
                        (item, task, meta["workflow"], src))
             db.execute("INSERT INTO job_meta VALUES(?,?,?,?,?,?,?)",
                        (item, json.dumps(meta["paths"]), meta["provider"], meta["max_seconds"],
                         meta["max_retries"], meta["max_reviews"], meta["max_usd"]))
-            event(db, "queue.added", item=item)
+            if after:
+                db.executemany("INSERT INTO job_dependencies VALUES(?,?)", [(item, p) for p in after])
+            event(db, "queue.added", item=item, after=after)
             result = item
         else:
             result = transition(db, root, cmd, *args)

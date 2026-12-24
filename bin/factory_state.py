@@ -1,6 +1,7 @@
 """Per-repository Factory storage. Legacy files are imported only on the first write."""
 import fcntl
 from contextlib import ExitStack, contextmanager, nullcontext
+from graphlib import CycleError, TopologicalSorter
 import json
 import math
 import os
@@ -37,9 +38,9 @@ def paths_conflict(a, b):
     return sa[:n] == sb[:n]
 
 
-def parse_meta(args):
+def parse_meta(args, *, queue=False):
     """Split declaration flags (before `--`) from ordinary workflow arguments (the rest)."""
-    meta = dict(paths=[], provider=PROVIDER_DEFAULT, max_seconds=None, max_retries=None,
+    meta = dict(paths=[], after=[], provider=PROVIDER_DEFAULT, max_seconds=None, max_retries=None,
                 max_reviews=None, max_usd=None)
     workflow = []
     args = iter(args)
@@ -47,13 +48,23 @@ def parse_meta(args):
         if arg == "--":
             workflow.extend(args)
             break
-        if arg not in ("--files", "--provider", "--max-seconds", "--max-retries", "--max-reviews", "--max-usd"):
+        if arg.startswith("--after="):
+            raise ValueError("use --after <job-id>")
+        if arg not in ("--after", "--files", "--provider", "--max-seconds", "--max-retries", "--max-reviews", "--max-usd"):
             workflow.append(arg)
             continue
         value = next(args, None)
         if not value or value.startswith("--"):
             raise ValueError(f"{arg} needs a value")
-        if arg == "--files":
+        if arg == "--after":
+            if not queue:
+                raise ValueError("--after requires agent-queue add")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
+                raise ValueError(f"invalid dependency {value!r}")
+            if value in meta["after"]:
+                raise ValueError(f"duplicate dependency {value}")
+            meta["after"].append(value)
+        elif arg == "--files":
             meta["paths"].append(normalize_path(value))
         elif arg == "--provider":
             meta["provider"] = value
@@ -511,6 +522,79 @@ def migrate_v2(db):
     db.execute("PRAGMA user_version=2")
 
 
+def migrate_v3(db):
+    # Only the dependent owns an edge. Dropping its prerequisite must leave the wait intact.
+    db.execute("""CREATE TABLE job_dependencies(
+        item TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        prerequisite TEXT NOT NULL, PRIMARY KEY(item, prerequisite), CHECK(item <> prerequisite))""")
+    # A runner that opened v2 before the upgrade can still try to claim on that connection.
+    db.execute("""CREATE TRIGGER guard_dependencies BEFORE UPDATE OF state ON jobs
+        WHEN NEW.state='running' AND EXISTS (
+            SELECT 1 FROM job_dependencies d LEFT JOIN jobs j ON j.id=d.prerequisite
+            WHERE d.item=NEW.id AND j.state IS NOT 'done')
+        BEGIN SELECT RAISE(ABORT, 'unfinished dependency'); END""")
+    db.execute("PRAGMA user_version=3")
+
+
+def dependency_order(db):
+    """Return prerequisites first, separating cycles and their descendants from independent work."""
+    edges = {}
+    for item, parent in db.execute("SELECT item, prerequisite FROM job_dependencies"):
+        edges.setdefault(item, []).append(parent)
+    order = TopologicalSorter(edges)
+    try:
+        order.prepare()
+    except CycleError:
+        # get_ready still returns the independent part of the graph.
+        pass
+    ordered = {}
+    while order.is_active():
+        ready = order.get_ready()
+        for item in ready:
+            if item in edges:
+                ordered[item] = edges.pop(item)
+        order.done(*ready)
+    return ordered, edges
+
+
+def dependency_reasons(db, jobs):
+    if db.execute("PRAGMA user_version").fetchone()[0] < 3:
+        return {}
+    ordered, cyclic = dependency_order(db)
+    reasons, failures = {}, {}
+    for item, parents in ordered.items():
+        waits, failed = [], set()
+        for parent in parents:
+            state = jobs[parent]["state"] if parent in jobs else "dropped"
+            if state == "done":
+                continue
+            detail = f"{parent} ({state})"
+            if state in ("pending", "running", "blocked"):
+                waits.append(detail)
+                failed.update(failures.get(parent, ()))
+            else:
+                failed.add(detail)
+        if failed:
+            failures[item] = failed
+            reasons[item] = "unsatisfied dependencies: " + ", ".join(sorted(failed) + waits)
+        elif waits:
+            reasons[item] = "waiting for " + ", ".join(waits)
+    for item, parents in cyclic.items():
+        upstream = [p for p in parents if p in cyclic]
+        # Only a path back to this job makes it a cycle member.
+        seen, todo = set(), set(upstream)
+        while todo:
+            parent = todo.pop()
+            if parent == item:
+                reasons[item] = "cyclic dependency: " + ", ".join(upstream)
+                break
+            seen.add(parent)
+            todo.update(p for p in cyclic[parent] if p in cyclic and p not in seen)
+        else:
+            reasons[item] = "blocked by upstream cycle via " + ", ".join(upstream)
+    return reasons
+
+
 def connect(root, *, readonly=False):
     path = root / DB
     if readonly and not path.exists():
@@ -542,7 +626,7 @@ def connect(root, *, readonly=False):
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("PRAGMA user_version").fetchone()[0] == 1:
                     migrate_v2(db)
-    elif version != 2:
+    elif version not in (2, 3):
         raise ValueError(f"unsupported Factory schema {version} in {root}")
     if db.execute("SELECT root FROM checkout").fetchone()[0] != str(root.resolve()):
         raise ValueError(f"database belongs to a different state root: {path}")
@@ -595,8 +679,10 @@ def board_snapshot(root):
         db.execute("BEGIN")
         runs, jobs, repo = read_snapshot(db)
         revisions = pending_revisions(db)
+        reasons = dependency_reasons(db, jobs)
         for item, job in jobs.items():
             job["revision"] = revisions.get(item, "0")
+            job["dependency_reason"] = reasons.get(item)
         paused = is_paused(db)
         meta, budgets = {}, {}
         if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
