@@ -380,11 +380,21 @@ Same names and arguments on both platforms.
 
 **Queue.** `agent-queue` keeps a per-repo task queue in `<agent-state root>/queue/` and runs it through `agent-run do`, N at a time, each run in its own worktree:
 
-- `agent-queue add "<task>" [args]`: queue a task. Every run ships by default, which ends in an open PR (not a draft) watched by `pr-steward`.
+- `agent-queue add "<task>" [args] [--provider codex|claude|pi]` stores the launcher with the job. The default is Claude. Use `--provider codex` for an individual Codex job. Existing jobs keep their provider. Runs ship by default, opening a PR watched by `pr-steward`. Use `noship` to skip shipping.
 - `agent-queue issues [label]`: queue open GitHub issues labelled `agent` (or the label you give), once each.
 - `agent-queue run [-j N]`: run pending items, 2 at a time by default. Exit codes file them as done, blocked or failed.
 - `agent-queue list`: every item; blocked ones show their question.
 - `agent-queue answer <id> "<answer>"`: write the answer to the run (`answer.md`) and queue it again with `resume`.
+
+**Local dispatcher.** Opt in from the Git checkout where you want jobs to run. One dispatcher owns this repo's queue across worktrees. It never starts other repos, installs a service or merges PRs.
+
+1. `agent-queue dispatch start [-j N]` starts a local background process (default 2 workers). It polls for later arrivals and retries deferred work, backing off from 1 to 15 seconds. The usual provider quotas, budgets, declared paths and repo/global limits still apply.
+2. `agent-queue dispatch status` reports running, stopping or stopped. See `$(agent-state root)/queue/dispatch.log` for launches and deferrals.
+3. `agent-queue pause` stops new admissions. `agent-queue resume` lets the dispatcher continue. Running jobs finish in either case.
+4. `agent-queue dispatch stop` requests shutdown after active jobs finish. After a crash, start again. Recovery requeues expired pre-launch claims and flags uncertain orphaned launches for inspection.
+5. `agent-queue dispatch once [-j N]` processes one pending snapshot in the foreground and exits. It **executes eligible jobs**. Factory's Run action uses `agent-queue dispatch drain` for an on-demand background drain that exits when no more work can start.
+
+In Herdr, workers stream progress in auto-closing helpers under `HC_AGENT_MAIN` or `HC_TERMINAL_ID`. The board can also use a live main in the same checkout. Without a parent, workers run headless. Both paths write `main.log` in the run directory. Codex jobs use persistent `codex exec` sessions with the CLI's sandbox defaults and no provider fallback.
 
 **Scorecard.** Open Factory → Stats for the last seven days or a run → Metrics. `agent-stats [days] [--repo <key>]` groups outcomes and first recorded reviews by workflow. `agent-stats --run <dir>` shows one run. Add `--json` for structured output. Execution counts running intervals, excluding blocked time and PR monitoring. Imported runs without event history have unknown timing.
 

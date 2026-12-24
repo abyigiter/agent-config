@@ -13,6 +13,12 @@
 export const LABEL = { attention: "Attention", running: "Running", queue: "Queue", watch: "PR watch", finished: "Finished" };
 export const STATIONS = Object.keys(LABEL);
 
+// Mods have no reliable originating terminal. Only attach to a live main in this checkout.
+export const queueParent = (dir, panes, terminals) => {
+  const live = terminals.filter((t) => !t.parent && t.state === "live");
+  return panes.find((p) => p.cwd === dir && live.some((t) => t.address === p.terminal))?.terminal;
+};
+
 /** @param {Run} r */
 export const watching = (r) => !!r.steward && (r.steward === "watching" || r.steward.startsWith("fixing"));
 /** @param {Run} r */

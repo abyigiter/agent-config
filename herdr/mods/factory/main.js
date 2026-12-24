@@ -3,7 +3,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popover, TextareaState, Textarea, TextView } from "gpui-base";
 import { exec, run, theme, checking, window, panes, terminals, props, openOverlay, closeOverlay, shared, setShared } from "herdr";
-import { LABEL, STATIONS, board, canOpenPR, canResume, display, prNum, reason, waiting, watching, withHelper } from "./board.js";
+import { LABEL, STATIONS, board, canOpenPR, canResume, display, prNum, queueParent, reason, waiting, watching, withHelper } from "./board.js";
 
 /** @import { Run, Snapshot, Totals } from "./board.js" */
 /** @import { ClickEvent, Context } from "gpui-kit" */
@@ -42,8 +42,7 @@ const budgetFacts = (r) => {
   if (b.started === false && r.dir) parts.push("timer not started");
   return `${r.id && !r.bound ? "Limits" : "Remaining"} · ${parts.join(" · ")}`;
 };
-// Runs the queue of a repo in a new tab, so its output stays visible.
-const runQueue = (dir, repo) => run("tab.new", { name: `queue ${repo}`.slice(0, 40), folder: dir, argv: ["zsh", "-lc", "agent-queue run; exec zsh"] });
+const drain = 'HC_AGENT_MAIN="$3" agent-queue dispatch drain --repo "$2"';
 /** @param {Run} r */
 const openRun = (r) => openOverlay({ mod: "factory", kind: "dialog", width: 744, height: 0.81, modal: true, props: { start: r } });
 /** @param {string} mod @param {string} name */
@@ -136,6 +135,15 @@ export default class Factory extends View {
       }
       cx.notify();
     });
+  }
+
+  dispatchParent(cx, dir) {
+    const parent = queueParent(dir, panes(), terminals());
+    if (!parent) {
+      this.err = `Open a Herdr terminal in ${dir} before running this queue.`;
+      cx.notify();
+    }
+    return parent;
   }
 
   // Run a queue or steward mutation, guard duplicate clicks, surface stale-action errors, then refresh.
@@ -257,7 +265,10 @@ export default class Factory extends View {
             (_e, cx) => this.queueAction(cx, q.repo, 'cd "$1" && agent-queue ' + (q.paused ? 'resume' : 'pause') + ' "$2"', [q.dir, q.repo]))))
           .when(q.pending > 0 && !!q.dir, (el) => el.child(div().id(`fq-run-${q.repo}`).px(8).h(20).flex().items_center().rounded(5)
             .bg(q.paused ? t.background : t.raised).text_color(q.paused ? t.dim : t.foreground)
-            .when(!q.paused, (x) => x.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => runQueue(q.dir, q.repo)))
+            .when(!q.paused, (x) => x.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
+              const parent = this.dispatchParent(cx, q.dir);
+              if (parent) this.queueAction(cx, q.repo, 'cd "$1" && ' + drain, [q.dir, q.repo, parent]);
+            }))
             .child(shown < q.pending ? "Run all" : "Run"))))
         .children(q.pending_items.map((item) => pending(q, item)));
     };
@@ -331,18 +342,20 @@ export default class Factory extends View {
       .child(div().flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().px(6).pb(8).child(body)));
   }
 
-  // Answer a blocked queue run: write the answer, queue it again with resume, run the queue in a tab.
+  // Queue the answer and wake the same checkout's runner.
   resume(cx) {
     const text = this.answer.value().trim();
     const r = this.r;
     if (!text) { this.err = "Write an answer first."; cx.notify(); return; }
+    const parent = this.dispatchParent(cx, r.queue.dir);
+    if (!parent) return;
     this.busy.answer = true;
     cx.notify();
     cx.spawn(async (cx) => {
-      const a = await exec("zsh", ["-lc", 'cd "$1" && agent-queue answer "$2" "$3"', "_", r.queue.dir, r.queue.id, text], { timeout: 30000 });
+      const a = await exec("zsh", ["-lc", 'cd "$1" && [[ "$(agent-state key)" == "$2" ]] && agent-queue answer "$4" "$5" && ' + drain,
+        "_", r.queue.dir, r.repo, parent, r.queue.id, text], { timeout: 30000 });
       this.busy.answer = false;
       if (a.code !== 0) { this.err = a.stderr.trim().split("\n").pop() || `agent-queue exited ${a.code}`; cx.notify(); return; }
-      runQueue(r.queue.dir, r.repo);
       closeOverlay(props().overlay);
     });
   }

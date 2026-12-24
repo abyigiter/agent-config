@@ -214,10 +214,11 @@ def live(phase, child, directory):
             return False
         except PermissionError:
             return True
-    if phase == "terminal" and child and not (Path(directory) / ".exited").exists():
+    if phase == "terminal" and child and not (directory and (Path(directory) / ".exited").exists()):
         try:
-            result = subprocess.check_output(["hc", "get", child], timeout=5, stderr=subprocess.DEVNULL)
-            return json.loads(result).get("state") == "live"
+            result = subprocess.check_output(["hc", "get", child, "--json"], timeout=5, stderr=subprocess.DEVNULL)
+            info = json.loads(result)
+            return isinstance(info, dict) and info.get("state") == "live"
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
     return False
@@ -852,10 +853,14 @@ def reenter(root, directory):
         budget_main(root, directory, "check", None, None)
 
 
-def handoff(root, directory, token):
+def handoff(root, directory):
     """A standalone launcher may reuse a run only when the queue supervisor handed it off:
     the job owns the run, its lease is actively launching, and the child-only token matches."""
     check_directory(root, directory)
+    name = os.environ.get("FACTORY_HANDOFF_FILE", "")
+    if not re.fullmatch(r"\.handoff-[a-z0-9_]+", name):
+        raise ValueError("missing supervisor handoff")
+    channel = Path(directory) / name
     db = connect(root, readonly=True)
     try:
         if db is None:
@@ -864,10 +869,13 @@ def handoff(root, directory, token):
         if not job:
             raise ValueError(f"run {directory} has no queue job; nothing handed it off")
         lease = db.execute("SELECT phase,token FROM leases WHERE item=?", (job[0],)).fetchone()
-        if not lease or lease["token"] != token:
+        if not lease or channel.read_bytes() != lease["token"].encode():
             raise ValueError("handoff token does not match the supervisor lease")
-        if lease["phase"] not in ("launching", "pid"):
+        if lease["phase"] not in ("launching", "pid", "terminal"):
             raise ValueError("the supervisor lease is not in the launching window")
+        channel.unlink()
+        meta = db.execute("SELECT provider FROM job_meta WHERE item=?", (job[0],)).fetchone()
+        return meta[0] if meta else PROVIDER_DEFAULT
     finally:
         db.close()
 
@@ -928,7 +936,7 @@ def main(root, cmd, *args):
         reenter(root, args[0])
         return
     if cmd == "handoff":
-        handoff(root, args[0], args[1])
+        print(handoff(root, args[0]))
         return
     if cmd in ("find", "owner", "used"):
         runs, jobs, _ = snapshot(root)
@@ -1022,7 +1030,9 @@ def main(root, cmd, *args):
             dirty.extend(abandon_stale(db))
         update_run(db, directory, changes, create=cmd == "create")
         if cmd == "create" and "FACTORY_CLAIM" in os.environ:
-            item, token = os.environ["FACTORY_CLAIM"].split(":", 1)
+            item, _, token = os.environ["FACTORY_CLAIM"].partition(":")
+            if not token:
+                token = sys.stdin.readline().strip()
             bound = db.execute("""UPDATE jobs SET run=? WHERE id=? AND state='running' AND run=''
                 AND EXISTS (SELECT 1 FROM leases WHERE item=? AND token=? AND phase='claimed')""",
                 (directory, item, item, token))

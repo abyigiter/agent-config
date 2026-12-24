@@ -1,12 +1,15 @@
 #!/usr/bin/env zsh
-# Per-repo SQLite queue. Each task runs in a Herdr tab or headless via agent-run.
+# Per-repo SQLite queue. Each task runs in a Herdr helper or headless via agent-run.
 #   agent-queue recover                    repair run snapshots and reconcile expired leases
 #   agent-queue add "<task>" [args...]     queue a task; args go to the workflow (runs ship by default: an open PR plus pr-steward)
-#                                           repeat --files <path> to declare files, --provider <name> for quota checks
+#                                           repeat --files <path> to declare files, --provider codex|claude|pi for execution and quota checks
 #                                           --max-seconds <n> --max-retries <n> --max-reviews <n> --max-usd <n>
 #   agent-queue issues [label]             queue open GitHub issues with that label (default agent), once each
 #   agent-queue list                       every item: id, state, task; blocked items show their question
 #   agent-queue run [-j N]                 local limit 2, plus {"global":4,"per_repo":2} in <state base>/factory.json
+#   agent-queue dispatch start|stop|status  control the local dispatcher for this checkout
+#   agent-queue dispatch once [-j N]        process one pending snapshot in the foreground
+#   agent-queue dispatch drain [-j N]       background drain, then exit
 #   agent-queue answer <id> "<answer>"     write the answer into the blocked run and queue it again with resume
 #   agent-queue drop <id>                  remove a pending, blocked or failed item
 #   agent-queue pause                      stop admitting new work in this repo (running jobs finish)
@@ -18,14 +21,14 @@ die() { print -u2 "agent-queue: $*"; exit 1; }
 here="${0:A:h}"
 root="$("$here/agent-state" root)"
 q="$root/queue"
-zmodload zsh/parameter zsh/datetime zsh/system
+zmodload zsh/datetime
 queue() { python3 -B "$here/factory_queue.py" "$root" "$@"; }
 
 add() {
   (( $# )) || usage
-  local task="${1//$'\n'/ }" id; shift
+  local task="${1//$'\n'/ }" id fraction="${EPOCHREALTIME#*.}"; shift
   [[ -n "${task// }" ]] || die "empty task"
-  id="$(strftime %Y%m%d-%H%M%S $EPOCHSECONDS)-${${EPOCHREALTIME#*.}[1,6]}"
+  id="$(strftime %Y%m%d-%H%M%S $EPOCHSECONDS)-${fraction[1,6]}"
   queue add "$id" "$task" "${SRC:-}" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" "$@"
 }
 
@@ -38,92 +41,9 @@ issues() {
   done
 }
 
-# The OS lock protects a live supervisor, the token fences out stale updates after a restart.
-one() {
-  local id="$1" lockfd token task args dir rc=0 log s line t pid
-  local -a claim
-  : >> "$q/leases/$id.lock"
-  zsystem flock -t 0 -f lockfd "$q/leases/$id.lock" 2>/dev/null || return 3
-  claim=("${(@f)$(queue admit "$id")}") || return 1
-  token="${claim[1]:-}"
-  if [[ "$token" == DEFER* ]]; then
-    print -u2 "agent-queue: $id deferred (${token#DEFER })"
-    return 3
-  fi
-  [[ -n "$token" ]] || return 3
-  task="$claim[2]"; args="${claim[3]:-}"; dir="${claim[4]:-}"
-  log="$q/logs/$id.log"
-  [[ -n "$dir" ]] || dir="$(env -u AGENT_STATE_RUN FACTORY_CLAIM="$id:$token" "$here/agent-state" run do "$task")"
-  queue launching "$id" "$token" "$dir"
-  if [[ -n "${HC_TERMINAL_ID:-}" ]] && command -v herdr-app >/dev/null; then
-    line="/do $task${args:+ $args}"
-    rm -f "$dir/.exited"
-    t="$(herdr-app do tab.new --focus false --argv "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
-      zsh -lc 'export AGENT_STATE_RUN="$1" AGENT_RUN=1 AGENT_STATE_DIR="${4:h}"; python3 -B "$3/factory_budget.py" "$4" "$1" --task claude "$2" --permission-mode auto; touch "$1/.exited"; exec zsh' _ "$dir" "$line" "$here" "$root")" \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin).get("terminal",""))')"
-    # The board's pane jump follows this run's own tab, not the terminal that ran agent-queue.
-    [[ -n "$t" ]] || die "no terminal returned for $id"
-    queue terminal "$id" "$token" "$t"
-    "$here/agent-state" set "$dir" terminal="$t" >/dev/null
-    print -r -- "$id  started  $task  (own tab; Auto Title names it)"
-    while :; do
-      s="$("$here/agent-state" get "$dir" status 2>/dev/null || true)"
-      [[ "$s" == (done|blocked|failed) ]] && break
-      [[ -f "$dir/.exited" ]] && { s=failed; break; }
-      queue heartbeat "$id" "$token"
-      sleep 10
-    done
-    case $s in done) rc=0 ;; blocked) rc=4 ;; *) rc=1 ;; esac
-  else
-    print -r -- "$id  started  $task  (log: $log)"
-    AGENT_STATE_RUN="$dir" FACTORY_HANDOFF_TOKEN="$token" "$here/agent-run" do "$task" -- ${=args} >"$log" 2>&1 &
-    pid=$!
-    queue pid "$id" "$token" "$pid"
-    while kill -0 "$pid" 2>/dev/null; do
-      (( SECONDS % 10 )) || queue heartbeat "$id" "$token"
-      sleep 1
-    done
-    wait "$pid" || rc=$?
-    mv "$log" "$dir/queue.log" 2>/dev/null || true
-  fi
-  queue finish "$id" "$token" "$rc"
-  case $rc in 0) s=done ;; 4) s=blocked ;; *) s=failed ;; esac
-  print -r -- "$id  $s  $task  (report: $dir/report.md)"
-}
-
 recover() {
   mkdir -p "$q"/{leases,logs}
   queue recover "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-}
-
-run() {
-  local j=2 id pending pid progress rc failed=0
-  local -a children
-  [[ "${1:-}" == -j ]] && { j="${2:-}"; shift 2 || usage; }
-  [[ "$j" == <1-> ]] || usage
-  recover
-  # A deferred item must not prevent a later eligible job from starting.
-  while :; do
-    children=()
-    progress=0
-    pending="$(queue pending)"
-    for id in ${(f)pending}; do
-      one "$id" &
-      children+=("$!")
-      while (( ${#jobstates} >= j )); do sleep 0.2; done
-    done
-    for pid in "${children[@]}"; do
-      rc=0
-      wait "$pid" || rc=$?
-      case $rc in
-        0) progress=1 ;;
-        3) ;;  # deferred or already claimed
-        *) failed=1 ;;
-      esac
-    done
-    (( progress && !failed )) || break
-  done
-  return "$failed"
 }
 
 (( $# )) || usage
@@ -133,7 +53,13 @@ case "$cmd" in
   issues) issues "$@" ;;
   list) queue list ;;
   recover) recover ;;
-  run) run "$@" ;;
+  run|dispatch)
+    if [[ "$cmd" == dispatch ]]; then
+      (( $# )) || usage
+      cmd="$1"; shift
+      case "$cmd" in start|stop|status|once|drain) ;; *) usage ;; esac
+    fi
+    exec python3 -B "$here/factory_dispatch.py" "$root" "$cmd" "$@" ;;
   answer) (( $# == 2 )) || usage; queue answer "$@" ;;
   drop) (( $# == 1 )) || usage; queue drop "$@" ;;
   pause|resume) (( $# <= 1 )) || usage; queue "$cmd" "${1:-${root:t}}" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" ;;

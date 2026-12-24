@@ -148,7 +148,7 @@ new_run() {
     store "$r" create "$d" "workflow=$wf" "task=${task[1,200]}" status=running step=0 "repo=${r:t}" \
       "branch=$(git branch --show-current 2>/dev/null || true)" \
       "worktree=$(git rev-parse --show-toplevel 2>/dev/null || print -r -- "$PWD")" \
-      "created=$(date +%FT%T%z)" ${HC_TERMINAL_ID:+"terminal=$HC_TERMINAL_ID"} || rc=$?
+      "created=$(date +%FT%T%z)" || rc=$?
     if (( rc )); then rmdir "$d" 2>/dev/null || true; exit $rc; fi
   else
     # Direct creation admits through shared limits and binds a budget before the dir exists.
@@ -272,7 +272,7 @@ case "$cmd" in
   worktree) (( $# == 2 )) || usage; worktree "$@" ;;
   prune) prune "$@" ;;
   get) (( $# == 2 )) || usage; get "$@" ;;
-  handoff) (( $# == 2 )) || usage; valid_dir "$1"; store "${1:h:h}" handoff "$1" "$2" ;;
+  handoff) (( $# == 1 )) || usage; valid_dir "$1"; store "${1:h:h}" handoff "$1" ;;
   budget)
     (( $# == 2 || $# == 4 )) && [[ "$2" == (check|worker|retry|review) ]] || usage
     valid_dir "$1"
