@@ -1,5 +1,5 @@
 #!/usr/bin/env zsh
-# Run a role, first backend with quota wins. planner and reviewer are read-only; worker edits (the Gemini
+# Run a role, first eligible backend wins. planner and reviewer are read-only; worker edits (the Gemini
 # worker tier of the Escalation ladder):
 #   codex  GPT-6.3 Astra (Codex CLI)            planner only; skipped when it fails (no probe)
 #   agy    Gemini 4 Neon (Antigravity CLI)      skipped when `agy usage` shows a Gemini limit at 0%
@@ -10,6 +10,7 @@
 # read-only allow list; on pi it also gets edit.
 #   role-agent <role> [--level low|medium|high|xhigh] [--name <n>] [-- <task>]   interactive, as an hc-agent helper
 #   role-agent <role> [--level ...] -p <task>                                    one shot; on failure tries the next backend
+#   role-agent <role> --explain [-p]                                            preview interactive or one-shot routing offline
 # ROLE_AGENT_BACKEND="<b> [<b>...]" sets the chain; one backend is forced, without the quota check.
 # ROLE_AGENT_OR_MODEL overrides the pi model (council seats use it to fall back to a model not already seated).
 # The chosen backend is printed to stderr.
@@ -20,16 +21,20 @@
 # HC_AGENT_OUT from hc-agent, else codex is skipped).
 set -euo pipefail
 
-role="${1:?usage: role-agent <role> [--level l] [-p task | -- task]}"; shift
+role="${1:?usage: role-agent <role> [--level l] [--explain] [-p task | -- task]}"; shift
 [[ "$role" =~ '^[a-z][a-z0-9_-]{0,31}$' ]] || { print -u2 "role-agent: role is lowercase letters, digits, - and _"; exit 2; }
 def="$HOME/.claude/agents/$role.md"
 [[ -f "$def" ]] || { print -u2 "role-agent: no $def"; exit 2; }
-level=high mode=i task="" name="$role"
+level=high mode=i task="" name="$role" explain=0
 while (( $# )); do
   case "$1" in
     --level) level="${2:?role-agent: --level needs a value}"; shift 2 ;;
     --name) name="${2:?role-agent: --name needs a value}"; shift 2 ;;
-    -p) mode=p task="${2:?role-agent: -p needs a task}"; shift 2 ;;
+    --explain) explain=1; shift ;;
+    -p)
+      mode=p; shift
+      (( explain && ! $# )) && continue
+      task="${1:?role-agent: -p needs a task}"; shift ;;
     --) shift; task="$*"; break ;;
     *) print -u2 "role-agent: unknown arg $1"; exit 2 ;;
   esac
@@ -44,7 +49,8 @@ writes=0 tools=read,grep,find,ls,bash,write
 or_model="${ROLE_AGENT_OR_MODEL:-$or_model}"
 [[ -n "${ROLE_AGENT_BACKEND:-}" ]] && chain=(${=ROLE_AGENT_BACKEND})
 
-system="$(sed '1,/^---$/d' "$def")"
+system=""
+(( explain )) || system="$(sed '1,/^---$/d' "$def")"
 prompt="$system
 
 # Task
@@ -55,16 +61,15 @@ $task"
 agy_git=""
 for g in diff show log status rev-parse blame ls-files; do agy_git+="\"run_command(git $g)\",\"run_command(git $g *)\","; done
 agy_settings="{\"permissions\":{\"allow\":[\"read_file\",\"view_file\",\"list_dir\",\"grep_search\",\"find_by_name\",$agy_git\"write_to_file(/tmp/**)\",\"write_file(/tmp/**)\",\"write_to_file(/private/tmp/**)\",\"write_file(/private/tmp/**)\",\"write_to_file(/var/folders/**)\",\"write_file(/var/folders/**)\",\"write_to_file(/private/var/folders/**)\",\"write_file(/private/var/folders/**)\"]}}"
-codex_model="${ROLE_AGENT_CODEX_MODEL:-gpt-6.3-astra}"
+typeset -A model
+model=(codex "${ROLE_AGENT_CODEX_MODEL:-gpt-6.3-astra}" agy "gemini-4-neon-$level" cursor "gemini-4-neon-$level" pi "$or_model")
 
 agy_ok() {
-  command -v agy >/dev/null || return 1
   local u; u="$(agy usage 2>/dev/null)" || return 1
   print -r -- "$u" | grep '^Gemini' >/dev/null || return 1
   ! print -r -- "$u" | grep '^Gemini' | grep -E $'\t0%\t' >/dev/null
 }
 cursor_ok() {
-  command -v cursor-agent >/dev/null || return 1
   cursor-agent -p "Reply OK only." --model gemini-4-neon-low --trust </dev/null 2>/dev/null | grep OK >/dev/null
 }
 # No quota probe for codex (a probe costs a request): the real run failing moves on to the next backend.
@@ -76,7 +81,7 @@ run_codex() {  # final message to stdout (-p) or atomically to $HC_AGENT_OUT (hc
   local p="$prompt
 
 You run in a read-only sandbox and cannot write files, including any report file named above: your final message is saved there for you. Make your final message the complete report. Do not spawn subagents."
-  local c=(codex exec -m "$codex_model" -s read-only --ephemeral --ignore-user-config --skip-git-repo-check
+  local c=(codex exec -m "${model[codex]}" -s read-only --ephemeral --ignore-user-config --skip-git-repo-check
     --disable multi_agent --disable hooks --disable apps --disable memories
     -c approval_policy='"never"' -c "model_reasoning_effort=\"$level\"" -o "$f" "$p") ok=1
   if [[ "$mode" == p ]]; then
@@ -103,48 +108,123 @@ run() {  # run <backend>: exec under hc-agent (codex returns, to allow fallback)
   case "$b" in
     codex) run_codex ;;
     agy)
-      command -v agent-trust >/dev/null && agent-trust  # agy asks to trust every new folder
-      local a=(agy --model "gemini-4-neon-$level" --settings "$agy_settings") ap="$prompt"
-      (( writes )) && a=(agy --model "gemini-4-neon-$level" --dangerously-skip-permissions)
+      command -v agent-trust >/dev/null && agent-trust >/dev/null || true
+      local a=(agy --model "${model[agy]}" --settings "$agy_settings") ap="$prompt"
+      (( writes )) && a=(agy --model "${model[agy]}" --dangerously-skip-permissions)
       # In a worktree, .git points outside the workspace and agy's terminal sandbox: sandboxed git fails
       # ("not a git repository"), and agy may then ask to read .git. Per-run settings cannot turn the sandbox off.
       local gd cd
-      gd="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)"
-      cd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
-      [[ -n "$gd" && "$gd" != "$cd" ]] && ap+="
+      gd="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" || gd=""
+      cd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || cd=""
+      [[ -n "$gd" && -n "$cd" && "$gd" != "$cd" ]] && ap+="
 
 This folder is a git worktree: its .git points to $gd, outside your terminal sandbox, so sandboxed git fails with \"not a git repository\". Run every git command with the sandbox bypassed from the first try. Never read .git files directly."
       [[ "$mode" == p ]] && { "${a[@]}" -p "$ap" </dev/null; return; }
       exec "${a[@]}" -i "$ap" ;;
     cursor)
-      local c=(cursor-agent --model "gemini-4-neon-$level" --force --trust)
+      local c=(cursor-agent --model "${model[cursor]}" --force --trust)
       [[ "$mode" == p ]] && { "${c[@]}" -p "$prompt" </dev/null; return; }
       exec "${c[@]}" "$prompt" ;;
     pi)
-      local p=(pi --provider openrouter --model "$or_model" --thinking "$level" --tools "$tools" --append-system-prompt "$system")
+      local p=(pi --provider openrouter --model "${model[pi]}" --thinking "$level" --tools "$tools" --append-system-prompt "$system")
       [[ "$mode" == p ]] && { "${p[@]}" -p "$task" </dev/null; return; }
       exec "${p[@]}" --name "$name" -- "$task" ;;
     *) print -u2 "role-agent: unknown backend $b (codex|agy|cursor|pi)"; return 2 ;;
   esac
 }
 
-if (( ${#chain} == 1 )); then
+router="${0:A:h}/role_routing.py"
+forced=$(( ${#chain} == 1 ))
+if (( forced && ! explain )); then
   run "${chain[1]}"; exit
 fi
-# Lazy: each check runs only when the backends before it are out, so the usual path costs little.
-for b in "${chain[@]}"; do
-  case "$b" in
-    codex) codex_ok || { print -u2 "role-agent: codex not installed or no report path"; continue; } ;;
-    agy) agy_ok || { print -u2 "role-agent: agy unavailable or out of Gemini quota"; continue; } ;;
-    cursor) cursor_ok || { print -u2 "role-agent: cursor unavailable or out of quota"; continue; } ;;
+
+run_checked() {
+  [[ "$mode" == i ]] && { run "$1"; return; }
+  local out
+  out="$(run "$1")" || return 1
+  # agy exits 0 with this line when a tool was denied: that is a failure, not a report.
+  [[ -z "$out" || "$out" == 'jetski: no output produced'* || "$out" == *$'\njetski: no output produced'* ]] && return 1
+  print -r -- "$out"
+}
+
+# Stream stderr through the classifier, but use its verdict only when the report fails validation.
+attempt() {
+  setopt localoptions nomultios
+  local -a result
+  { run_checked "$1" 2>&1 >&3 | python3 -B "$router" diagnostic >&2
+    result=("${pipestatus[@]}")
+  } 3>&1
+  (( result[1] )) || return 0
+  case "${result[2]}" in
+    2|3) return "${result[2]}" ;;
+    *) return 1 ;;
   esac
-  if [[ "$mode" == i ]]; then
-    run "$b" && exit 0
+}
+
+typeset -A cooldown
+if [[ -z "${ROLE_AGENT_BACKEND:-}" ]]; then
+  while read -r b reason seconds; do
+    cooldown[$b]=" (cooldown ${seconds}s after repeated failures, last $reason)"
+  done < <(python3 -B "$router" cooldowns "$role")
+fi
+typeset -a ready delayed
+for b in "${chain[@]}"; do
+  if [[ -n "${cooldown[$b]:-}" ]]; then
+    delayed+=("$b")
   else
-    # agy exits 0 with this line when a tool was denied: that is a failure, not a report.
-    out="$(run "$b")" && [[ -n "$out" ]] && ! print -r -- "$out" | grep '^jetski: no output produced' >/dev/null \
-      && { print -r -- "$out"; exit 0; }
+    ready+=("$b")
   fi
+done
+
+order=default
+[[ -n "${ROLE_AGENT_BACKEND:-}" ]] && order=explicit
+(( forced )) && order=forced
+(( explain )) && print -r -- "$role ($level, $order order): $chain"
+selected=""
+for b in "${ready[@]}" "${delayed[@]}"; do
+  skip="" pending=""
+  case "$b" in
+    codex) codex_ok || skip="not installed or no report path" ;;
+    agy) command -v agy >/dev/null || skip="not installed"; pending=" (usage check pending)" ;;
+    cursor) command -v cursor-agent >/dev/null || skip="not installed"; pending=" (quota probe pending)" ;;
+    pi) command -v pi >/dev/null || skip="not installed" ;;
+    *) skip="unknown backend" ;;
+  esac
+  if (( forced )); then
+    pending=""
+  elif [[ -z "$skip" ]] && python3 -B "$router" exhausted "$b"; then
+    skip="quota exhausted"
+  fi
+  if (( explain )); then
+    if [[ -n "$skip" ]]; then
+      print -r -- "skip $b: $skip"
+    else
+      action=fallback
+      [[ -z "$selected" ]] && action=select selected="$b"
+      print -r -- "$action $b: ${model[$b]}$pending${cooldown[$b]:-}"
+    fi
+    continue
+  fi
+  # Only probe a backend when we actually reach it.
+  if [[ -z "$skip" ]]; then
+    case "$b" in
+      agy) agy_ok || skip="unavailable or out of Gemini quota" ;;
+      cursor) cursor_ok || skip="unavailable or out of quota" ;;
+    esac
+  fi
+  if [[ -n "$skip" ]]; then
+    print -ru2 -- "role-agent: $b $skip"
+    continue
+  fi
+  [[ "$mode" == i && "$b" != codex ]] && run "$b"  # exec, no observable outcome
+  rc=0
+  attempt "$b" || rc=$?
+  outcomes=(ok other capacity unavailable)
+  python3 -B "$router" record "$role" "$b" "${outcomes[rc+1]}" || true
+  (( rc )) || exit 0
   print -u2 "role-agent: $b failed, trying the next backend"
 done
+[[ -n "$selected" ]] && exit 0
+print -u2 "role-agent: no eligible backend succeeded"
 exit 1

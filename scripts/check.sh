@@ -46,6 +46,9 @@ echo "== factory scheduler and shipping"
 echo "== pr-steward"
 ./scripts/test-pr-steward.sh || fail=1
 
+echo "== role-agent"
+python3 -B scripts/test-role-agent.py || fail=1
+
 echo "== role-result"
 ./scripts/test-role-result.sh || fail=1
 
