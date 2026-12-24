@@ -1,0 +1,131 @@
+/**
+ * @typedef {{repo: string, dir: string, task: string, workflow: string, status: string, touched: number,
+ *   step?: string, worktree?: string, pr?: string, pr_outcome?: string, steward?: string, watcher_health?: string,
+ *   budget_block?: string, question?: string, queue?: {state: string, dir: string, id: string, rc?: number | string},
+ *   terminal?: string, panes?: {terminal?: string, tab?: string, panes: number, helper?: boolean}}} Run
+ * @typedef {{id: string, task: string, reason?: string, revision?: string}} Pending
+ * @typedef {{repo: string, dir: string, pending_items: Pending[], paused: boolean, pending: number,
+ *   running: number, blocked: number, failed: number}} Queue
+ * @typedef {{runs: Run[], queues: Queue[], at: number}} Snapshot
+ * @typedef {{attention: number, running: number, queue: number}} Totals
+ */
+
+export const LABEL = { attention: "Attention", running: "Running", queue: "Queue", watch: "PR watch", finished: "Finished" };
+export const STATIONS = Object.keys(LABEL);
+
+/** @param {Run} r */
+export const watching = (r) => !!r.steward && (r.steward === "watching" || r.steward.startsWith("fixing"));
+/** @param {Run} r */
+export const prNum = (r) => String(r.pr || "").match(/(?:^|\/)(\d+)\/?(?:[?#].*)?$/)?.[1];
+export const canOpenPR = (url) => /^https:\/\/[a-z0-9.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?(?:[?#][^\s]*)?$/i.test(url);
+
+/** @param {Run} r */
+export function display(r) {
+  if (r.queue?.state === "pending") return ["queue", "queued"];
+  if (r.budget_block) return ["attention", "budget blocked"];
+  if (r.steward === "blocked") return ["attention", "steward blocked"];
+  if (r.status === "blocked" || r.status === "failed") return ["attention", r.status];
+  if (r.watcher_health === "missing") return ["attention", "watcher offline"];
+  if (r.watcher_health === "overdue") return ["attention", "poll overdue"];
+  if (r.watcher_health === "unknown") return ["attention", "watcher unverified"];
+  if (r.watcher_health === "starting") return ["watch", "starting"];
+  if (watching(r)) return ["watch", r.steward.startsWith("fixing") ? "fixing PR" : "watching PR"];
+  if (r.status === "running") return ["running", "running"];
+  const outcome = r.pr_outcome === "closed_unmerged" ? "closed unmerged" : r.pr_outcome;
+  return ["finished", outcome || r.status];
+}
+
+/** @param {Run} r */
+export const canResume = (r) => r.status === "blocked" && r.queue?.state === "blocked" && !!r.queue.dir && !r.budget_block;
+/** @param {Queue} q @param {Pending} item */
+export const waiting = (q, item) => item.reason || (q.paused ? "queue paused" : "");
+
+/** @param {Run} r */
+function priority(r) {
+  if (canResume(r)) return 0;
+  if (r.budget_block || r.status === "blocked" || r.steward === "blocked") return 1;
+  return r.status === "failed" ? 2 : 3;
+}
+
+/** @param {Run} r */
+export function reason(r) {
+  const message = (r.budget_block || r.question || "").split("\n")
+    .map((line) => line.trim().replace(/^#+\s*/, ""))
+    .find((line) => line && !/^(blocked|blocker|question|report):?$/i.test(line));
+  if (message) return message;
+  if (canResume(r)) return "Answer and resume in run details";
+  if (r.steward === "blocked") return "Review the steward report";
+  if (r.status === "blocked") return "Answer in the agent terminal";
+  if (r.status === "failed") {
+    const exit = r.queue?.rc;
+    return [r.step && `Step ${r.step}`, exit != null && `Exit ${exit}`, "Inspect run checks"].filter(Boolean).join(" · ");
+  }
+  if (r.watcher_health === "overdue") return "Missed PR polls · inspect steward/log";
+  if (r.watcher_health === "missing") return "Watcher offline · check PR in run details";
+  return "Watcher unverified · check PR in run details";
+}
+
+/** @param {Run} r @param {Set<string>} helpers @returns {Run} */
+export function withHelper(r, helpers) {
+  if (r.panes && !r.panes.helper) return r;
+  if (r.terminal && helpers.has(r.terminal)) return { ...r, panes: { terminal: r.terminal, helper: true, panes: 0 } };
+  return r.panes?.helper ? { ...r, panes: undefined } : r;
+}
+
+// Station totals follow the filters. The repo picker always shows the whole snapshot.
+/** @param {Snapshot} data */
+export function board(data, repo = "", search = "", helpers = new Set()) {
+  const query = search.trim().toLowerCase();
+  /** @param {...unknown} parts */
+  const matches = (...parts) => parts.some((part) => part && String(part).toLowerCase().includes(query));
+  /** @param {Run} r @param {string} word */
+  const matchRun = (r, word) => matches(r.repo, r.task, r.workflow, r.step, word, r.question, r.budget_block,
+    r.worktree, r.pr, prNum(r) && `#${prNum(r)}`, r.queue?.id, r.panes?.terminal);
+  const buckets = Object.fromEntries(STATIONS.map((key) => [key, /** @type {Run[]} */ ([])]));
+  /** @type {Map<string, Totals>} */
+  const repos = new Map();
+  /** @param {string} name */
+  const summary = (name) => {
+    if (!repos.has(name)) repos.set(name, { attention: 0, running: 0, queue: 0 });
+    return repos.get(name);
+  };
+  // A pending item owns its linked run, including when only the run matches the search.
+  /** @type {Map<string, Run>} */
+  const bound = new Map();
+  for (const row of data?.runs ?? []) {
+    const r = withHelper(row, helpers);
+    const [station, word] = display(r);
+    const totals = summary(r.repo);
+    if (station === "queue") {
+      bound.set(`${r.repo}/${r.queue.id}`, r);
+      continue;
+    }
+    if (station === "attention" || station === "running") totals[station]++;
+    if (repo && r.repo !== repo) continue;
+    if (!query || matchRun(r, word) || (station === "attention" && matches(reason(r)))) buckets[station].push(r);
+  }
+  buckets.attention.sort((a, b) => priority(a) - priority(b) || b.touched - a.touched);
+  const counts = Object.fromEntries(STATIONS.map((key) => [key, buckets[key].length]));
+  const queues = [];
+  for (const q of data?.queues ?? []) {
+    const items = q.pending_items ?? [];
+    const totals = summary(q.repo);
+    totals.queue += items.length;
+    // A claim occupies a slot before there is a run row to render.
+    const starting = Math.max(0, (q.running ?? 0) - totals.running);
+    totals.running += starting;
+    if (repo && q.repo !== repo) continue;
+    if (!query) counts.running += starting;
+    const all = !query || matches(q.repo, q.paused && "queue paused");
+    const pending_items = [];
+    for (const item of items) {
+      const run = bound.get(`${q.repo}/${item.id}`);
+      if (all || matches(item.task, item.id, waiting(q, item) || "Ready") || (run && matchRun(run, "queued"))) {
+        pending_items.push({ ...item, run });
+      }
+    }
+    counts.queue += pending_items.length;
+    if (all || pending_items.length) queues.push({ ...q, pending_items });
+  }
+  return { buckets, counts, queues, repos };
+}
