@@ -86,3 +86,64 @@ with tempfile.TemporaryDirectory() as tmp:
     (home / "sessions.json").write_text("invalid")
     assert "error" in stats("--spend")["spend"]
     print("ok   match only unambiguous sessions once, never fill unobserved spend with zero")
+
+    def outcome(name, *, repo="project", workflow="debug", age=0, status="done",
+                reviews=(), retries=None, report=None, imported=False, **metrics):
+        directory = base / repo / "runs" / name
+        directory.mkdir(parents=True)
+        created = now - dt.timedelta(days=age)
+        record = dict(workflow=workflow, created=created.isoformat(), status=status, task="PRIVATE", **metrics)
+        db = connect(directory.parent.parent)
+        d = str(directory)
+        db.execute("INSERT INTO runs VALUES(?,?,?)", (d, json.dumps(record), now.timestamp()))
+        event(db, "run.imported" if imported else "run.created", d, changes={"status": "running"})
+        for verdict in reviews:
+            event(db, "run.updated", d, changes={"review_result": verdict})
+        if retries is not None:
+            db.execute("INSERT INTO budgets(dir,retries) VALUES(?,?)", (d, retries))
+        db.close()
+        if report:
+            (directory / "worker-out.md").write_text(report)
+
+    scope = ("--repo", "project", "--hints", "debug")
+    assert stats("--repo", "missing", "--hints", "debug")["runs"] == 0
+    assert not (base / "missing").exists()
+    assert not stats("--repo", "old", "--hints", "cr")["hints"]
+    assert not (legacy.parent.parent / "factory.sqlite3").exists()
+    broken = base / "broken"
+    broken.mkdir()
+    (broken / "factory.sqlite3").write_bytes(b"unreadable synthetic history")
+    unknown = stats("--repo", "broken", "--hints", "debug")
+    assert unknown["runs"] is None and unknown["error"] and not unknown["hints"]
+    bad = dict(reviews=("BLOCK", "AC_FAIL", "AC_FAIL", "OK"), retries=3, replan="1",
+               worker_flash_secs="14", report="PRIVATE fleet_capacity_exhausted")
+    outcome("one", **bad)
+    outcome("other-repo", repo="other", **bad)
+    outcome("other-workflow", workflow="implement", **bad)
+    outcome("old", age=10, **bad)
+    outcome("active", status="running", **bad)
+    outcome("imported", imported=True, review_result="BLOCK", **bad)
+    data = stats(*scope)
+    assert data["runs"] == 1 and not data["hints"]
+    assert data["evidence"]["AC_FAIL"] == {"hits": 1, "observed": 1}
+    print("ok   isolated signals stay quiet across repositories, workflows, time windows and incomplete history")
+
+    outcome("two", status="failed", reviews=bad["reviews"], retries=2, replan="1", worker_flash_secs="17")
+    outcome("unknown", review_result="BLOCK")
+    outcome("clean", reviews=("OK", "BLOCK"), retries=1, worker_secs="7", report="Implemented a rate limit for signups.")
+    data = stats(*scope)
+    assert data["runs"] == 4 and data["min_runs"] == 2 and data["min_fraction"] == 0.5
+    assert data["evidence"]["replan"] == {"hits": 2, "observed": 4}
+    for signal in ("first BLOCK", "AC_FAIL", "capacity", "2+ worker retries"):
+        assert data["evidence"][signal] == {"hits": 2, "observed": 3}
+    assert len(data["hints"]) == 3 and all(h["suggestion"] for h in data["hints"])
+    text = subprocess.check_output([bin_dir / "agent-stats", *scope], env=env, text=True)
+    assert "PRIVATE" not in text + json.dumps(data) and "2/3" in text and "Threshold" in text
+    for i in range(2):
+        outcome(f"pass-{i}", reviews=("OK",), retries=0, worker_secs="12", report="Handled 429 Too Many Requests.")
+    assert not stats(*scope)["hints"]
+    outcome("ambiguous", reviews=("AC_FAIL",))
+    evidence = stats(*scope)["evidence"]
+    assert evidence["first BLOCK"] == {"hits": 2, "observed": 5}
+    assert evidence["capacity"] == {"hits": 2, "observed": 5}
+    print("ok   advisory evidence counts distinct observed runs, caps hints and suppresses weak patterns")

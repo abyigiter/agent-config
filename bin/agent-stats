@@ -2,6 +2,7 @@
 """Factory scorecard. Timing uses recorded status transitions, excluding PR monitoring."""
 import argparse
 from collections import Counter, defaultdict
+from contextlib import closing
 import datetime as dt
 import json
 import os
@@ -16,6 +17,16 @@ from factory_state import check_directory, connect, legacy
 
 CAPACITY = re.compile(r"fleet_capacity_exhausted|rate.?limit(ed)?\b|\b429 Too Many", re.I)
 BLOCK = re.compile(r'"verdict"\s*:\s*"BLOCK"')
+ADVICE = {
+    "AC_FAIL": "Map each acceptance criterion to a check before implementation.",
+    "first BLOCK": "Check the diff against the plan and run its checks before the first review.",
+    "replan": "Validate plan assumptions against the affected code before assigning work.",
+    "capacity": "Check provider availability before scheduling parallel work.",
+    "2+ worker retries": "Reproduce the failure with a focused check before retrying.",
+}
+MIN_RUNS = 2
+MIN_FRACTION = 0.5
+MAX_HINTS = 3
 
 
 def repositories(base, repo, directory):
@@ -77,15 +88,97 @@ def timing(events, queued, now):
             "queue": round(start - queued) if queued is not None and start >= queued else None}
 
 
-def matching(folder, pattern, rx):
-    count = 0
+def matches(folder, pattern, rx):
     for path in folder.glob(pattern):
         try:
-            if not path.is_symlink() and path.is_file() and rx.search(path.read_text(errors="replace")):
-                count += 1
+            if not path.is_symlink() and path.is_file():
+                yield bool(rx.search(path.read_text(errors="replace")))
         except OSError:
             pass
-    return count
+
+
+def outcomes(root, workflow, since, now):
+    if root.is_symlink():
+        return
+    db = connect(root, readonly=True)
+    if db is None:
+        return
+    with closing(db):
+        db.execute("BEGIN")
+        retries = {}
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+            retries = dict(db.execute("SELECT dir,retries FROM budgets"))
+        # Only a native creation event establishes that we can see the first review.
+        reviews = {}
+        for d, kind, data in db.execute("""SELECT run,kind,data FROM events
+                WHERE kind IN ('run.created','run.updated') AND at BETWEEN ? AND ? ORDER BY id""",
+                (since.timestamp(), now.timestamp())):
+            if kind == "run.created":
+                reviews[d] = []
+            elif d in reviews:
+                changes = json.loads(data)["changes"]
+                if "review_result" in changes:
+                    reviews[d].append(changes["review_result"])
+        for d, data in db.execute("SELECT dir,fields FROM runs"):
+            if d not in reviews:
+                continue
+            fields = json.loads(data)
+            if fields.get("workflow") != workflow or fields.get("status") not in ("done", "failed", "blocked"):
+                continue
+            try:
+                created = dt.datetime.fromisoformat(fields["created"]).astimezone()
+            except (KeyError, TypeError, ValueError):
+                continue
+            if since <= created <= now:
+                check_directory(root, d)
+                yield fields, reviews[d], retries.get(d)
+
+
+def hints(base, args, since, now):
+    observed, hits = Counter(), Counter()
+    runs = 0
+    try:
+        for fields, reviews, retries in outcomes(base / args.repo, args.hints, since, now):
+            runs += 1
+            if any(v not in ("OK", "OK with notes", "BLOCK", "AC_FAIL") for v in reviews):
+                reviews = []
+            roles = ("worker", "scout", "verifier")
+            fallback = any(str(fields.get(role + "_flash_secs")).isdigit() for role in roles)
+            measured = any(str(fields.get(role + "_secs")).isdigit() for role in roles)
+            signals = {
+                "AC_FAIL": "AC_FAIL" in reviews if reviews else None,
+                "first BLOCK": reviews[0] == "BLOCK" if reviews and reviews[0] != "AC_FAIL" else None,
+                "replan": fields.get("replan") == "1",
+                "capacity": fallback if fallback or measured else None,
+                "2+ worker retries": retries >= 2 if retries is not None else None,
+            }
+            for name, value in signals.items():
+                if value is not None:
+                    observed[name] += 1
+                    hits[name] += value
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, sqlite3.Error):
+        return {"runs": None, "hints": [], "error": "Factory history unavailable."}
+
+    evidence = {k: {"hits": hits[k], "observed": observed[k]} for k in ADVICE}
+    recurring = [k for k in ADVICE if hits[k] >= MIN_RUNS and hits[k] >= MIN_FRACTION * observed[k]]
+    recurring.sort(key=lambda k: (-hits[k], observed[k]))
+    return {"repo": args.repo, "workflow": args.hints, "days": args.days,
+            "runs": runs, "min_runs": MIN_RUNS, "min_fraction": MIN_FRACTION, "evidence": evidence,
+            "hints": [{"signal": k, "suggestion": ADVICE[k]} for k in recurring[:MAX_HINTS]]}
+
+
+def show_hints(args, data):
+    if "error" in data:
+        print(data["error"])
+        return
+    print(f"Advisory only. {data['runs']} runs in {args.days} days. "
+          f"Threshold: {MIN_RUNS}+ runs and at least {MIN_FRACTION:.0%} of observed runs per signal.")
+    if not data["hints"]:
+        print("Insufficient history or no recurring pattern.")
+    for hint in data["hints"]:
+        name = hint["signal"]
+        counts = data["evidence"][name]
+        print(f"{name} ({counts['hits']}/{counts['observed']} observed): {hint['suggestion']}")
 
 
 def summary(rows):
@@ -107,6 +200,8 @@ def score(args):
     base = Path(os.environ.get("AGENT_STATE_DIR", "~/.agents/repos")).expanduser()
     now = dt.datetime.now().astimezone()
     since = now - dt.timedelta(days=args.days)
+    if args.hints:
+        return hints(base, args, since, now)
     roles, workflows, selected = defaultdict(list), defaultdict(list), {}
     rows = []
     for d, fields, events, queued in repositories(base, args.repo, args.run):
@@ -122,8 +217,8 @@ def score(args):
         reviews = [c["review_result"] for _, _, c in events if "review_result" in c]
         row = {"state": fields.get("status", "?"), "outcome": fields.get("pr_outcome"),
                "higher": int(fields.get("tier") or 1) > 1, "replan": fields.get("replan", "0") not in ("", "0"),
-               "blocks": matching(Path(d), "review*-out.md", BLOCK),
-               "capacity": bool(matching(Path(d), "worker*-out.md", CAPACITY)),
+               "blocks": sum(matches(Path(d), "review*-out.md", BLOCK)),
+               "capacity": any(matches(Path(d), "worker*-out.md", CAPACITY)),
                "reviews": reviews, "time": timing(events, queued, now.timestamp())}
         workflows[fields.get("workflow", "?")].append(row)
         rows.append(row)
@@ -179,14 +274,21 @@ def show(args, data):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("days", nargs="?", type=int, default=7)
 parser.add_argument("--repo")
+parser.add_argument("--hints", metavar="WORKFLOW", help="show local advisory patterns for one --repo and workflow")
 parser.add_argument("--run", type=Path, help="one exact run directory, regardless of age")
 parser.add_argument("--json", action="store_true")
 parser.add_argument("--spend", action="store_true", help="match CodeBurn helper sessions locally (partial)")
 args = parser.parse_args()
 if not 0 < args.days <= 36500:
     parser.error("days must be between 1 and 36500")
+if args.hints is not None and (not re.fullmatch(r"[a-z0-9_-][a-z0-9._-]*", args.repo or "")
+                               or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.hints)
+                               or args.run or args.spend):
+    parser.error("--hints needs --repo and a workflow, and cannot be combined with --run or --spend")
 data = score(args)
 if args.json:
     print(json.dumps(data))
+elif args.hints:
+    show_hints(args, data)
 else:
     show(args, data)
