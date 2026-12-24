@@ -92,6 +92,14 @@ assert.deepEqual(board({ runs, features: feats }).features[0].prs, [runs[0].pr])
 
 // Search surfaces a feature by name, refs, inbox or any of its runs.
 assert.equal(board(fdata, "", "shipping labels").features.length, 1);
+assert.equal(board(fdata, "", "shipping labels").counts.finished, 1);
+assert.equal(board(fdata, "", "Checkout tax fix").counts.attention, 0);
+assert.equal(board(fdata, "", "blocked").counts.finished, 0);
+const owners = new Map([["child", "t9"], ["unrelated", "t8"]]);
+assert.equal(board(fdata, "", "", owners).features[0].helperCount, 1);
+const unknownOwner = { ...fdata, features: [{ ...feats[0], owner: "unknown" }] };
+assert.equal(board(unknownOwner, "", "", owners).features[0].helperCount, 0);
+assert.equal(board(fdata, "", "blocked").features.length, 1);
 assert.equal(board(fdata, "", "epic #5882").features.length, 1);
 assert.equal(board(fdata, "", "tax").features.length, 1);
 assert.equal(board(fdata, "", "auth").features.length, 0);
@@ -119,3 +127,108 @@ assert.ok(idleBoard.repos.has("idle-repo"));
 assert.deepEqual(all.features, []);
 assert.equal(all.grouped.size, 0);
 console.log("ok   Feature grouping, full counts, historical runs and idle repo picker");
+
+// Feature sections: attention (attention run or follow-ups) > active (running, queued, never started)
+// > watch > history, with progress, blocker and distinct live helper count over visible runs.
+const secFeat = (id, extra = {}) => ({ id, name: id, repo: "web", owner: "unknown", refs: [], inbox: [], pending: 0, runs: [], ...extra });
+const mixed = board({
+  runs: [
+    { repo: "web", dir: "/m/1", status: "running", terminal: "t1", touched: 3 },
+    { repo: "web", dir: "/m/2", status: "blocked", question: "Which region?", queue: { state: "blocked", dir: "/m/2" }, touched: 2 },
+    { repo: "web", dir: "/m/3", steward: "watching", touched: 1 },
+    { repo: "web", dir: "/m/4", status: "done", steward: "watching", terminal: "t1", touched: 0 },
+  ],
+  features: [secFeat("mixed", { runs: ["/m/1", "/m/2", "/m/3", "/m/4"] })],
+}, "", "", new Set(["t1"])).features[0];
+assert.equal(mixed.section, "attention");
+assert.equal(mixed.blocker, "Which region?");
+assert.equal(mixed.helperCount, 1);
+assert.equal(mixed.progress, "1 running · 1 needs attention · 2 watching");
+
+const priority = board({
+  runs: [
+    { repo: "web", dir: "/p/fail", status: "failed", queue: { rc: 7 }, touched: 9 },
+    { repo: "web", dir: "/p/block", status: "blocked", budget_block: "Review limit reached", touched: 1 },
+  ],
+  features: [secFeat("pri", { runs: ["/p/fail", "/p/block"] })],
+}, "", "").features[0];
+assert.equal(priority.section, "attention");
+assert.equal(priority.blocker, "Review limit reached");
+
+const pendingOnly = board({ runs: [], features: [secFeat("pending", { pending: 2, inbox: ["Do A", "Do B"] })] }, "", "").features[0];
+assert.equal(pendingOnly.section, "attention");
+assert.equal(pendingOnly.progress, "2 follow-ups");
+assert.equal(pendingOnly.blocker, "");
+
+const idle = board({ runs: [], features: [secFeat("idle")] }, "", "").features[0];
+assert.equal(idle.section, "active");
+assert.equal(idle.progress, "No runs yet");
+
+const historicalOnly = board({ runs: [], features: [secFeat("hist", { runs: ["/old/a", "/old/b"] })] }, "", "").features[0];
+assert.equal(historicalOnly.section, "history");
+assert.deepEqual(historicalOnly.historical, ["/old/a", "/old/b"]);
+assert.equal(historicalOnly.progress, "No runs yet");
+
+const stale = board({
+  runs: [
+    { repo: "web", dir: "/s/1", status: "stale", touched: 2 },
+    { repo: "web", dir: "/s/2", status: "abandoned", touched: 1 },
+  ],
+  features: [secFeat("stale", { runs: ["/s/1", "/s/2"] })],
+}, "", "").features[0];
+assert.equal(stale.section, "history");
+assert.equal(stale.progress, "1 stale · 1 abandoned");
+
+const activeOverWatch = board({
+  runs: [
+    { repo: "web", dir: "/a/1", status: "running", touched: 2 },
+    { repo: "web", dir: "/a/2", steward: "watching", touched: 1 },
+  ],
+  features: [secFeat("active", { runs: ["/a/1", "/a/2"] })],
+}, "", "").features[0];
+assert.equal(activeOverWatch.section, "active");
+
+const watchOnly = board({
+  runs: [{ repo: "web", dir: "/w/1", steward: "watching", touched: 1 }],
+  features: [secFeat("watch", { runs: ["/w/1"] })],
+}, "", "").features[0];
+assert.equal(watchOnly.section, "watch");
+
+const queuedOnly = board({
+  runs: [{ repo: "web", dir: "/q/1", queue: { state: "pending", id: "9" }, touched: 1 }],
+  features: [secFeat("queued", { runs: ["/q/1"] })],
+}, "", "").features[0];
+assert.equal(queuedOnly.section, "active");
+assert.equal(queuedOnly.progress, "1 queued");
+
+const helperData = {
+  runs: [
+    { repo: "web", dir: "/h/1", status: "running", terminal: "t1", touched: 2 },
+    { repo: "web", dir: "/h/2", status: "running", terminal: "t1", touched: 1 },
+    { repo: "web", dir: "/h/3", status: "running", terminal: "t2", touched: 0 },
+  ],
+  features: [secFeat("helpers", { runs: ["/h/1", "/h/2", "/h/3"] })],
+};
+assert.equal(board(helperData, "", "", new Set(["t1", "t2"])).features[0].helperCount, 2);
+assert.equal(board(helperData, "", "", new Set(["t1"])).features[0].helperCount, 1);
+assert.equal(board(helperData, "", "", new Set()).features[0].helperCount, 0);
+
+const filterData = {
+  runs: [
+    { repo: "api", dir: "/f/1", status: "running", terminal: "t1", touched: 2 },
+    { repo: "web", dir: "/f/2", status: "blocked", question: "Fix", touched: 1 },
+  ],
+  features: [secFeat("multi", { runs: ["/f/1", "/f/2"] })],
+};
+const apiOnly = board(filterData, "api", "", new Set(["t1"]));
+assert.equal(apiOnly.features[0].section, "active");
+assert.equal(apiOnly.features[0].progress, "1 running");
+assert.equal(apiOnly.features[0].helperCount, 1);
+assert.equal(apiOnly.features[0].blocker, "");
+assert.deepEqual(apiOnly.counts, { attention: 0, running: 1, queue: 0, watch: 0, finished: 0 });
+const webOnly = board(filterData, "web", "", new Set(["t1"]));
+assert.equal(webOnly.features[0].section, "attention");
+assert.equal(webOnly.features[0].blocker, "Fix");
+assert.equal(webOnly.features[0].helperCount, 0);
+assert.deepEqual(webOnly.counts, { attention: 1, running: 0, queue: 0, watch: 0, finished: 0 });
+console.log("ok   Feature sections, progress, blockers and helper counts");
