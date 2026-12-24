@@ -281,6 +281,23 @@ print(json.dumps({"terminal":"fake-child"}))
     assert not (base/"legacy/factory.sqlite3").exists()
     print("ok   board reports pause, wait reasons and remaining budgets read-only")
 
+    url = "https://github.com/example/project/pull/8"
+    run(repo, "agent-state", "set", directory, "pr=" + url, "worker_secs=19")
+    (directory/"report.md").write_text("## Completed")
+    (directory/"checks.txt").write_text("$ lint\nexit 1\n\n$ lint\nexit 0\n\n$ unfinished")
+    (directory/"reviewer-out.md").write_text('Finding\n```json\n{"role":"reviewer","status":"ok","verdict":"BLOCK"}\n```\nBlocked: none')
+    (directory/"reviewer-extra-out.md").symlink_to(directory/"state.md")
+    linked = json.loads(run(repo, "factory-board", "--pr", url.lower()))["runs"]
+    assert [r["dir"] for r in linked] == [str(directory)] and "detail" not in linked[0]
+    assert not json.loads(run(repo, "factory-board", "--pr", url.replace("project", "other")))["runs"]
+    assert not json.loads(run(repo, "factory-board", "--run", home))["runs"]
+    detail = json.loads(run(repo, "factory-board", "--run", directory, "../state.md"))["runs"][0]["detail"]
+    assert detail["report"] == "## Completed" and detail["timing"]["worker"] == 19
+    assert [c["exit"] for c in detail["checks"]] == [1, 0]
+    assert [r["body"] for r in detail["reviews"]] == ["Finding"]
+    assert detail["reviews"][0]["verdict"] == "BLOCK"
+    print("ok   run reports stay out of snapshots, linked history matches exact PRs and reads only run artifacts")
+
     # Direct (unclaimed) runs admit through the same limits and bind a budget before any work.
     # Isolate from the synthetic Claude quota created earlier and pick an explicit provider.
     env["AGENT_RUN_PROVIDER"] = "unknown"

@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """JSON for the Factory board mod: recent workflow runs and every repo's agent-queue, from ~/.agents/repos.
-  factory-board [hours]    recent runs (default 48 hours) and active PR watchers, newest first"""
-import os, sys, json, time, subprocess, sqlite3, fcntl
+  factory-board [hours]    recent runs (default 48 hours) and active PR watchers, newest first
+  factory-board --run <directory> [review]    one run with inline results
+  factory-board --pr <url>    runs linked to that PR, including older history"""
+import os, sys, json, time, subprocess, sqlite3, fcntl, re
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from factory_state import (PROVIDER_DEFAULT, board_snapshot, defer_reason,
+from factory_state import (PROVIDER_DEFAULT, board_snapshot, check_directory, defer_reason,
                            running_capacity, running_declarations, shared_limits)
 
-hours = float(sys.argv[1]) if len(sys.argv) > 1 else 48
+mode = sys.argv[1] if len(sys.argv) > 1 else "48"
+selected = mode == "--run"
+target = mode == "--pr"
+if (selected or target) and (len(sys.argv) < 3 or not sys.argv[2]):
+    sys.exit(__doc__)
+hours = 48 if selected or target else float(mode)
 base = os.environ.get("AGENT_STATE_DIR", os.path.expanduser("~/.agents/repos"))
 since = time.time() - hours * 3600
 
@@ -18,6 +25,64 @@ def head(path, n=8):
             return "".join(f.readline() for _ in range(n)).strip()
     except OSError:
         return ""
+
+def document(path, limit=96000):
+    try:
+        if path.is_symlink() or not path.is_file():
+            return ""
+        with path.open(errors="replace") as f:
+            text = f.read(limit + 1)
+        return text if len(text) <= limit else text[:limit] + "\n\n… Preview truncated."
+    except OSError:
+        return ""
+
+
+def run_detail(root, directory, fields, suffix):
+    check_directory(root, directory)
+    folder = Path(directory)
+    reviews = []
+    for path in folder.glob("*-out.md"):
+        if not path.name.startswith(("reviewer", "cr-", "verifier")) or path.is_symlink():
+            continue
+        try:
+            reviews.append({"name": path.name, "at": int(path.stat().st_mtime * 1000)})
+        except OSError:
+            continue
+    reviews.sort(key=lambda r: -r["at"])
+    name = sys.argv[3] if len(sys.argv) > 3 else ""
+    current = next((r for r in reviews if r["name"] == name), reviews[0] if reviews else None)
+    if current:
+        text = document(folder / current["name"])
+        # Only the last fenced result belongs to this role. Earlier blocks may be quoted examples.
+        blocks = list(re.finditer(r"^```json[ \t]*\n(.*?)^```[ \t]*$", text, re.M | re.S))
+        if blocks:
+            last = blocks[-1]
+            try:
+                result = json.loads(last[1])
+            except ValueError:
+                result = None
+            if isinstance(result, dict) and result.get("role") and result.get("status"):
+                current["verdict"] = result.get("verdict", "")
+                current["blocker"] = result.get("blocker", "")
+                text = text[:last.start()] + text[last.end():]
+        current["body"] = re.sub(r"^Blocked: none\.?\s*\Z", "", text, flags=re.M).strip()
+    checks = []
+    log = document(folder / "checks.txt", 2_000_000)
+    for block in re.split(r"^\$ ", log, flags=re.M)[1:]:
+        match = re.search(r"\nexit (\d+)\s*\Z", block)
+        if match:
+            checks.append({"command": block.split("\n", 1)[0][:320], "exit": int(match[1])})
+    steward = folder / "steward"
+    return {
+        "report": document(folder / "report.md"), "reviews": reviews, "checks": checks,
+        "partial_checks": len(log) > 2_000_000,
+        "decisions": document(folder / "decisions.md", 24000),
+        "steward": document(steward / f"report{suffix}.md", 8000) if not steward.is_symlink() else "",
+        "branch": fields.get("branch", ""), "created": fields.get("created", ""),
+        "lane": fields.get("lane", ""), "reviewer": fields.get("reviewer", ""),
+        "timing": {k[:-5]: int(v) for k, v in fields.items() if k.endswith("_secs") and str(v).isdecimal()},
+    }
+
 
 def watcher_health(directory, fields, revision):
     if not revision.isdecimal():
@@ -125,7 +190,13 @@ for root, snap in snapshots.items():
     for d, (s, mtime) in snap["runs"].items():
         steward = s.get("steward", "")
         monitored = s.get("pr") and (steward == "watching" or steward.startswith("fixing"))
-        if mtime < since and not monitored:
+        if selected:
+            if d != sys.argv[2]:
+                continue
+        elif target:
+            if s.get("pr", "").split("#")[0].rstrip("/").lower() != sys.argv[2].rstrip("/").lower():
+                continue
+        elif mtime < since and not monitored:
             continue
         st = s.get("status", "?")
         revision = s.get("steward_rev") or "0"
@@ -148,5 +219,7 @@ for root, snap in snapshots.items():
             "budget": budget_view(snap["budgets"].get(d), meta.get(linked["id"]) if linked else None),
             "panes": tabs.get(s.get("terminal")),
         })
+        if selected:
+            runs[-1]["detail"] = run_detail(root, d, s, suffix)
 runs.sort(key=lambda r: -r["touched"])
-json.dump({"runs": runs, "queues": queues}, sys.stdout)
+json.dump({"runs": runs, "queues": [] if selected or target else queues}, sys.stdout)

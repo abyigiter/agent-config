@@ -17,6 +17,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { exec, run, notify, theme, checking, window, agents, spaces, props, openOverlay, closeOverlay, home, readTextFile, shared, setShared } from "herdr";
 
+const palette = () => /** @type {Record<string, import("gpui-kit").Color>} */ (theme());
 const EVERY = 5 * 60 * 1000;
 const STORE = "review-queue.lists";
 const JOBS = "review-queue.jobs";
@@ -24,11 +25,41 @@ const GREEN = "#7fd88f";
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const QUERY = `query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on PullRequest {
   number title url isDraft state mergedAt createdAt updatedAt reviewDecision headRefName baseRefName isCrossRepository
+  additions deletions changedFiles
   repository { nameWithOwner name owner { login } }
   author { login ... on User { name } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved } }
 } } } }`;
+
+const DETAILS = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner:$owner, name:$repo) { pullRequest(number:$number) {
+    title state isDraft updatedAt reviewDecision headRefName baseRefName isCrossRepository
+    additions deletions changedFiles bodyText headRefOid
+    latestReviews(first: 15) { nodes { author { login } state bodyText url } }
+    reviewThreads(first: 100) { totalCount nodes {
+      isResolved isOutdated path line
+      comments(first: 1) { nodes { author { login } bodyText url } }
+      last: comments(last: 1) { nodes { author { login } bodyText url } }
+    } }
+    commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) {
+      totalCount nodes {
+        ... on CheckRun { name status conclusion detailsUrl }
+        ... on StatusContext { context state targetUrl }
+      }
+    } } } } }
+  } }
+}`;
+
+async function pullDetails(pr) {
+  const [owner, repo] = pr.repository.nameWithOwner.split("/");
+  const res = await exec("gh", ["api", "graphql", "-f", `query=${DETAILS}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`, "-F", `number=${pr.number}`], { timeout: 25000 });
+  if (res.code) throw new Error(res.stderr.trim() || "Unable to load pull request");
+  const data = JSON.parse(res.stdout);
+  const pull = data.data?.repository?.pullRequest;
+  if (!pull || data.errors?.length) throw new Error(data.errors?.[0]?.message || "Pull request unavailable");
+  return pull;
+}
 
 // What a review says when the harness has no workflow of its own (Codex, Grok).
 const plain = (pr) => `Review PR ${pr.repository.nameWithOwner}#${pr.number} ("${pr.title}") blind. Its head is checked out in this folder; the base is origin/${pr.baseRefName} (git diff origin/${pr.baseRefName}...HEAD). Read-only: do not edit files, commit, push or comment on the PR. Look for bugs, security, data loss, regressions and missing tests; style is not a finding. For each finding give severity (must fix / should fix / nit), file:line, what breaks and when, and the fix. End with VERDICT: OK or VERDICT: BLOCK.`;
@@ -67,6 +98,7 @@ const ITEMS = HARNESSES.flatMap((h) => h.items.map((i) => ({ ...i, group: h.grou
 const REVIEW_ITEMS = ITEMS.filter((i) => i.launch);
 const FIX_ITEMS = ITEMS.filter((i) => i.fix).map((i) => ({ ...i, label: i.fixLabel ?? i.label, note: i.fixNote ?? i.note }));
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+/** @type {import("gpui-kit").Color[]} */
 const AVATAR = ["#5b8def", "#4caf7a", "#c75c6a", "#c99a3d", "#8b6fd6", "#3fa3a8", "#d0703f"];
 
 const ago = (iso) => {
@@ -86,6 +118,14 @@ const threads = (pr) => {
   const resolved = all.filter((n) => n.isResolved).length;
   return { total: pr.reviewThreads?.totalCount ?? 0, resolved, open: all.length - resolved };
 };
+const MONO = "Geist Mono";
+const checkLabel = (state, t) => {
+  if (state === "SUCCESS") return ["Passing", GREEN];
+  if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(state)) return ["Failed", t.blocked];
+  if (["SKIPPED", "NEUTRAL", "STALE"].includes(state)) return [state.toLowerCase(), t.muted];
+  return state ? ["Pending", t.working] : ["No checks", t.dim];
+};
+const needsAction = (pr) => threads(pr).open > 0 || ["FAILURE", "ERROR"].includes(checks(pr)) || pr.reviewDecision === "CHANGES_REQUESTED";
 const isOpen = (pr) => pr.state === "OPEN";
 
 async function search(q) {
@@ -101,7 +141,7 @@ async function settings() {
 // ---- jobs: every review or fix started from here, kept per PR in shared (saved) state ------------------
 
 const jobsOf = (url) => (shared(JOBS) ?? {})[url] ?? [];
-const setJobs = (url, list) => setShared(JOBS, { ...(shared(JOBS) ?? {}), [url]: list.slice(-20) });
+const setJobs = (url, list) => setShared(JOBS, { .../** @type {object} */ (shared(JOBS)), [url]: list.slice(-20) });
 const patchJob = (url, id, patch) => setJobs(url, jobsOf(url).map((j) => (j.id === id ? { ...j, ...patch } : j)));
 
 // What a job is doing now: a setup that outlives a closed dialog is "interrupted"; a started one follows its
@@ -153,7 +193,7 @@ export default class ReviewQueue extends View {
         const me = [...mineOpen].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
         setShared(STORE, { team: keep(team), me, at: Date.now(), error: "" });
       } catch (e) {
-        setShared(STORE, { ...(shared(STORE) ?? {}), error: String(e?.message ?? e) });
+        setShared(STORE, { .../** @type {object} */ (shared(STORE)), error: String(e?.message ?? e) });
       }
       this.loading = false;
       cx.notify();
@@ -181,36 +221,34 @@ export default class ReviewQueue extends View {
     return null;
   }
 
-  row(pr, t, multiRepo) {
-    const c = checks(pr);
+  row(pr, t) {
+    const [label, color] = checkLabel(checks(pr), t);
     const th = threads(pr);
-    const merged = pr.state === "MERGED";
-    const bar = merged ? t.idle : pr.isDraft ? t.idle : pr.reviewDecision === "APPROVED" ? t.done : pr.reviewDecision === "CHANGES_REQUESTED" ? t.blocked : t.accent;
     const job = this.liveJob(pr, t);
-    return h_flex().id(`rq-${pr.url}`).gap(10).px(8).py(7).rounded(8).items_center().cursor_pointer()
+    const decision = pr.isDraft ? "Draft" : pr.reviewDecision === "APPROVED" ? "Approved"
+      : pr.reviewDecision === "CHANGES_REQUESTED" ? "Changes requested" : "";
+    const tag = (text, ink) => div().text_size(10).text_color(ink).child(text);
+    return v_flex().id(`rq-${pr.url}`).gap(5).px(10).py(10).rounded(7).cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .on_click(() => openOverlay({ mod: "review-queue", kind: "dialog", width: 520, modal: true, props: { start: pr, mine: this.tab === "me" } }))
-      .child(div().w(3).h(36).rounded(2).flex_none().bg(bar))
-      .child(h_flex().w(30).h(30).flex_none().rounded(15).items_center().justify_center().bg(hue(pr.author?.login))
-        .text_size(9.5).font_semibold().text_color("#ffffff").child(initials(pr)))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().truncate().text_size(11).text_color(merged || pr.isDraft ? t.muted : t.foreground).child(pr.title))
-        .child(h_flex().gap(4).text_size(10).text_color(t.dim)
-          .child(div().text_color(t.accent).child(`${multiRepo ? pr.repository.name : ""}#${pr.number}`))
-          .child(`· ${merged ? "merged" : pr.isDraft ? "draft" : who(pr)} · ${ago(merged ? pr.mergedAt : pr.updatedAt)}`)))
-      .child(h_flex().gap(8).flex_none().items_center().text_size(10)
-        .when(!!job, (el) => el.child(job.spin
-          ? div().text_color(job.color).frames(SPIN, 90)
-          : div().text_color(job.color).child("●")))
-        .when(!merged && c === "SUCCESS", (el) => el.child(div().text_color(GREEN).child("✓")))
-        .when(!merged && (c === "FAILURE" || c === "ERROR"), (el) => el.child(div().text_color(t.blocked).child("✕")))
-        .when(!merged && (c === "PENDING" || c === "EXPECTED"), (el) => el.child(div().text_color(t.working).child("●")))
-        .when(th.total > 0, (el) => el.child(div().text_color(th.open > 0 && !merged ? t.working : t.dim).child(`💬 ${th.resolved}/${th.total}`))));
+      .on_click(() => openOverlay({ mod: "review-queue", kind: "dialog", width: 744, height: 0.81, modal: true, props: { start: pr, mine: this.tab === "me" } }))
+      .child(h_flex().items_center().gap(6)
+        .child(h_flex().w(18).h(18).flex_none().rounded(9).items_center().justify_center().bg(hue(pr.author?.login))
+          .text_size(8).font_semibold().text_color("#ffffff").child(initials(pr)))
+        .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.muted).child(who(pr) + " · " + pr.repository.name))
+        .child(div().font_family(MONO).text_size(10).text_color(t.accent).child("#" + pr.number))
+        .child(tag(ago(pr.updatedAt), t.dim)))
+      .child(div().text_size(12).font_medium().text_color(pr.isDraft ? t.muted : t.foreground).child(pr.title))
+      .child(h_flex().gap(9).items_center().flex_wrap()
+        .child(tag("● " + (checks(pr) ? "CI " + label.toLowerCase() : label), color))
+        .when(th.open > 0, (el) => el.child(tag(th.open + (th.open === 1 ? " open thread" : " open threads"), t.working)))
+        .when(!!decision, (el) => el.child(tag(decision, pr.isDraft ? t.muted : pr.reviewDecision === "APPROVED" ? GREEN : t.blocked)))
+        .when(!!job, (el) => el.child(tag(job.text, job.color)))
+        .when(pr.changedFiles != null && !decision && !job, (el) => el.child(tag(pr.changedFiles + (pr.changedFiles === 1 ? " file" : " files"), t.dim))));
   }
 
   renderPanel(cx) {
-    const t = theme();
-    const data = shared(STORE) ?? {};
+    const t = palette();
+    const data = /** @type {{at?: number, error?: string}} */ (shared(STORE) ?? {});
     const tabBtn = (key, label) => h_flex().id(`rq-tab-${key}`).gap(6).px(10).h(26).items_center().rounded(7).cursor_pointer()
       .bg(this.tab === key ? t.raised : t.surface).text_color(this.tab === key ? t.foreground : t.muted)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.setTab(key, cx))
@@ -218,25 +256,31 @@ export default class ReviewQueue extends View {
     const icon = (id, text, action, on = false) => div().id(id).px(6).h(22).rounded(5).cursor_pointer()
       .text_color(on ? t.accent : t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(action).child(text);
     const rows = this.list();
-    const multiRepo = new Set(rows.map((p) => p.repository.nameWithOwner)).size > 1;
+    const attention = rows.filter(needsAction);
+    const rest = rows.filter((pr) => !needsAction(pr));
+    const group = (title, list, color) => v_flex().gap(2)
+      .child(div().px(10).pt(9).pb(4).text_color(color).font_family(MONO).text_size(10).child(title + "  " + list.length))
+      .children(list.map((pr) => this.row(pr, t)));
     return v_flex().size_full().bg(t.chrome).text_color(t.foreground)
       .child(h_flex().h(30).flex_none().px(8).items_center().justify_between().text_size(10).font_medium().text_color(t.dim)
-        .child("Reviews")
+        .child(div().font_medium().text_color(t.foreground).text_size(12).child("Pull requests"))
+        .when(!!data.at, (el) => el.child(div().child(this.loading ? "Updating…" : Date.now() - data.at < 60000 ? "Just updated" : "Updated " + ago(new Date(data.at).toISOString()) + " ago")))
         .child(h_flex().gap(2)
           .child(icon("rq-refresh", this.loading ? "⋯" : "↻", (_e, cx) => this.refresh(cx)))
           .child(icon("rq-expand", "⤢", () => run("tab.new", { name: "Reviews", mod: "review-queue", props: { expanded: true } })))))
       .child(h_flex().px(8).pb(6).gap(4).items_center().text_size(10.5)
-        .child(tabBtn("team", "Team")).child(tabBtn("me", "Me"))
+        .child(tabBtn("team", "Team")).child(tabBtn("me", "Mine"))
         .child(div().flex_1())
-        .child(icon("rq-bots", "🤖", (_e, cx) => { this.hideBots = !this.hideBots; localStorage.setItem("hideBots", this.hideBots ? "1" : "0"); cx.notify(); }, !this.hideBots)))
+        .child(icon("rq-bots", this.hideBots ? "Show bots" : "Hide bots", (_e, cx) => { this.hideBots = !this.hideBots; localStorage.setItem("hideBots", this.hideBots ? "1" : "0"); cx.notify(); }, !this.hideBots)))
+      .when(!!data.error, (el) => el.child(div().p(10).text_size(10.5).text_color(t.blocked).child(data.error)))
       .child(div().flex_1().min_h(0).overflow_y_scrollbar().px(4)
-        .child(data.error
-          ? div().p(10).text_size(10.5).text_color(t.blocked).child(data.error)
-          : !data.at
+        .child(!data.at
             ? div().p(10).text_size(10.5).text_color(t.muted).child("Loading…")
             : rows.length === 0
               ? div().p(10).text_size(10.5).text_color(t.muted).child(this.tab === "team" ? "Nothing waiting on you." : "No open PRs of yours.")
-              : v_flex().gap(1).children(rows.map((pr) => this.row(pr, t, multiRepo)))));
+              : v_flex().gap(6)
+                .when(!!attention.length, (el) => el.child(group("NEEDS ATTENTION", attention, t.working)))
+                .when(!!rest.length, (el) => el.child(group(this.tab === "team" ? "REVIEW REQUESTS" : "MY PULL REQUESTS", rest, t.muted)))));
   }
 
   // ---- dialog: details, Review form, Fix form ------------------------------------------------------
@@ -245,6 +289,9 @@ export default class ReviewQueue extends View {
     this.pr = p.start;
     this.mine = !!p.mine;
     this.view = p.view ?? "details";
+    this.section = p.section ?? "Overview";
+    this.runs = [];
+    if (!checking()) this.loadDetails(cx);
     this.reviewKey = shared("review-queue.model") ?? "claude-council";
     this.fixKey = shared("review-queue.fixModel") ?? "claude-opus";
     this.effort = shared("review-queue.effort") ?? "high";
@@ -256,6 +303,33 @@ export default class ReviewQueue extends View {
       fix: TextareaState.new({ placeholder: "Anything the agent should keep in mind? (optional)", rows: 4 }),
     };
     this.handle = cx.focus_handle();
+  }
+
+  loadDetails(cx) {
+    if (this.loading) return;
+    this.loading = true;
+    this.detailError = this.runError = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const updated = await pullDetails(this.pr);
+        this.pr = { ...this.pr, ...updated };
+      } catch (e) {
+        this.detailError = String(e?.message ?? e);
+      }
+      this.loading = false;
+      cx.notify();
+    });
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec("factory-board", ["--pr", this.pr.url], { timeout: 15000 });
+        if (result.code) throw new Error("Could not read Factory runs");
+        this.runs = JSON.parse(result.stdout).runs;
+      } catch (e) {
+        this.runError = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
   }
 
   // One textarea per form, made in init (state can't be created while rendering) so what you typed survives Back.
@@ -276,11 +350,12 @@ export default class ReviewQueue extends View {
     const item = (fix ? FIX_ITEMS : REVIEW_ITEMS).find((x) => x.key === (fix ? this.fixKey : this.reviewKey)) ?? (fix ? FIX_ITEMS : REVIEW_ITEMS)[0];
     const ctx = this.textarea(kind).value().trim().replace(/\s+/g, " ");
     const effort = !fix && item.effort ? this.effort : null;
-    if (fix && (!isOpen(pr) || pr.isCrossRepository)) { this.err = !isOpen(pr) ? "Fix only works on open pull requests." : "Fix only works on PRs from a branch in the same repository."; cx.notify(); return; }
+    if (!isOpen(pr) || (fix && pr.isCrossRepository)) { this.err = !isOpen(pr) ? "The pull request is closed." : "Fix only works on PRs from a branch in the same repository."; cx.notify(); return; }
     setShared(fix ? "review-queue.fixModel" : "review-queue.model", item.key);
     if (effort) setShared("review-queue.effort", effort);
     const job = { id: Date.now().toString(36), kind, label: `${item.group} · ${item.label}`, effort, push: fix && this.push, state: "setup", startedAt: Date.now() };
     setJobs(pr.url, [...jobsOf(pr.url), job]);
+    this.section = "Activity";
     this.go("details", cx);
     cx.spawn(async (cx) => {
       try {
@@ -288,7 +363,7 @@ export default class ReviewQueue extends View {
         const w = await exec("pr-worktree", fix ? ["--fix", pr.headRefName, slug, String(pr.number)] : [slug, String(pr.number)], { timeout: 120000 });
         const wt = w.stdout.trim().split("\n").pop();
         if (w.code !== 0 || !wt) throw new Error(w.stderr.trim().split("\n").pop() || `pr-worktree exited ${w.code}`);
-        const l = fix ? item.fix(pr, this.push) : item.launch(pr, this.effort);
+        const l = fix ? item.fix(pr, job.push) : item.launch(pr, job.effort);
         const tail = ctx ? ` ${fix ? "Extra context" : "Focus"}: ${ctx}` : "";
         const spec = { name: `${fix ? "fix" : "review"} #${pr.number}`, folder: wt, argv: l.argv, focus: false };
         if (l.task) spec.task = l.task + tail;
@@ -306,7 +381,7 @@ export default class ReviewQueue extends View {
   }
 
   renderDialog(cx) {
-    const t = theme();
+    const t = palette();
     const pr = this.pr;
     const th = threads(pr);
     const merged = pr.state === "MERGED";
@@ -325,7 +400,8 @@ export default class ReviewQueue extends View {
       .child(div().text_size(11.5).child(pr.title));
     const frame = (...kids) => v_flex().id("rq-dialog").track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); } })
-      .w_full().p(24).gap(18).bg(t.popover).text_color(t.foreground).children(kids.filter(Boolean));
+      .size_full().bg(t.popover).text_color(t.foreground)
+      .child(div().flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().p(24).gap(18).children(kids.filter(Boolean))));
 
     // The model dropdown, grouped by harness; `items` decides which harnesses are offered.
     const picker = (items, key, pick, label) => {
@@ -389,7 +465,7 @@ export default class ReviewQueue extends View {
 
     // details
     const c = checks(pr);
-    const jobs = [...jobsOf(pr.url)].reverse().slice(0, 5);
+    const jobs = [...jobsOf(pr.url)].reverse();
     const fact = (text, color) => div().text_size(10.5).text_color(color ?? t.muted).child(text);
     const decision = { APPROVED: ["Approved", GREEN], CHANGES_REQUESTED: ["Changes requested", t.blocked], REVIEW_REQUIRED: ["Review required", t.muted] }[pr.reviewDecision];
     const jobRow = (j) => {
@@ -407,22 +483,106 @@ export default class ReviewQueue extends View {
         .when(!!s.dismiss, (el) => el.child(btn(`rq-dismiss-${j.id}`, "Dismiss", "secondary", (_e, cx) => { setJobs(pr.url, jobsOf(pr.url).filter((x) => x.id !== j.id)); cx.notify(); }).h(28)));
     };
     const canFix = this.mine && isOpen(pr) && !pr.isCrossRepository && th.open > 0;
-    return frame(
-      header("Pull request"), prLine,
-      h_flex().gap(14).items_center().flex_wrap()
-        .child(c === "SUCCESS" ? fact("✓ Checks passing", GREEN) : c === "FAILURE" || c === "ERROR" ? fact("✕ Checks failing", t.blocked) : c ? fact("● Checks running", t.working) : fact("No checks"))
-        .child(th.total ? fact(`💬 ${th.resolved}/${th.total} threads resolved`, th.open && !merged ? t.working : t.muted) : fact("No review threads"))
-        .when(!!decision && !merged, (el) => el.child(fact(decision[0], decision[1]))),
-      v_flex().gap(4)
-        .child(div().text_size(10).text_color(t.dim).child("Jobs"))
-        .child(jobs.length
-          ? v_flex().children(jobs.map(jobRow))
-          : div().py(8).text_size(10.5).text_color(t.muted).child("No reviews or fixes started from here yet.")),
-      errLine(),
-      h_flex().gap(8).justify_end()
-        .child(btn("rq-close", "Close", "secondary", () => closeOverlay(props().overlay)))
-        .when(canFix, (el) => el.child(btn("rq-fix", "Fix", "secondary", (_e, cx) => this.go("fix", cx))))
-        .when(isOpen(pr), (el) => el.child(btn("rq-review", "Review", "primary", (_e, cx) => this.go("review", cx)))));
+    const [ci, ciColor] = checkLabel(c, t);
+    const badge = (text, color) => div().text_size(10.5).font_medium().px(7).py(3).rounded(5).bg(t.raised).text_color(color).child(text);
+    const label = (text) => div().font_family(MONO).text_size(10).text_color(t.muted).child(text);
+    const link = (id, title, url) => div().id(id).text_color(t.accent).text_size(11).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground)).on_click(() => { if (url?.startsWith("https://")) exec("open", [url]); }).child(title);
+    const contexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+    const items = contexts?.nodes ?? [];
+    const tab = (key, count) => h_flex().id("rq-section-" + key).px(10).gap(6).h(36).items_center().cursor_pointer()
+      .text_size(11.5).font_medium().text_color(this.section === key ? t.foreground : t.muted)
+      .border_b(2).border_color(this.section === key ? t.accent : t.popover).hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { this.section = key; cx.notify(); }).child(key)
+      .when(count != null, (el) => el.child(label(String(count))));
+    const body = v_flex().w_full().gap(14).px(22).py(18);
+    const empty = (text) => fact(this.loading ? "Updating…" : this.detailError ? "Details unavailable. Retry the GitHub refresh." : text);
+    const comment = (id, item) => v_flex().gap(6)
+      .child(h_flex().items_center().justify_between().child(fact("@" + (item.author?.login || "unknown"), t.foreground))
+        .child(link(id, "View ↗", item.url)))
+      .child(div().text_size(12).child(item.bodyText || "No comment text."));
+    if (this.section === "Overview") {
+      body.child(label("DESCRIPTION"));
+      body.child(pr.bodyText ? div().text_size(12).child(pr.bodyText) : empty("No description provided."));
+      const reviews = pr.latestReviews?.nodes ?? [];
+      body.child(label("LATEST REVIEWS"));
+      if (!reviews.length) body.child(empty("No reviews submitted."));
+      reviews.forEach((review, i) => body.child(v_flex().gap(6).border_t(1).border_color(t.border).pt(10)
+        .child(h_flex().items_center().gap(9)
+          .child(fact("@" + (review.author?.login || "unknown"), t.foreground))
+          .child(badge(review.state.replaceAll("_", " ").toLowerCase(), review.state === "APPROVED" ? GREEN : review.state === "CHANGES_REQUESTED" ? t.blocked : t.muted))
+          .child(div().flex_1()).child(link("rq-review-" + i, "View ↗", review.url)))
+        .when(!!review.bodyText, (el) => el.child(div().text_size(12).child(review.bodyText)))));
+    } else if (this.section === "Threads") {
+      const threads = [...(pr.reviewThreads?.nodes ?? [])].sort((a, b) => Number(a.isResolved) - Number(b.isResolved));
+      if (!threads.length) body.child(empty("No review threads."));
+      if (threads.length < th.total) body.child(fact("Showing the first " + threads.length + " of " + th.total + " threads.", t.working));
+      threads.forEach((thread, i) => {
+        const first = thread.comments?.nodes?.[0], last = thread.last?.nodes?.[0];
+        if (!first) return;
+        body.child(v_flex().gap(10).rounded(8).bg(t.raised).p(13)
+          .child(h_flex().items_center().gap(8)
+            .child(fact(thread.isResolved ? "Resolved" : "Open", thread.isResolved ? GREEN : t.working))
+            .when(thread.isOutdated, (el) => el.child(fact("Outdated")))
+            .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(10.5).child(thread.path + (thread.line ? ":" + thread.line : ""))))
+          .child(comment("rq-first-" + i, first))
+          .when(!!last && first.url !== last.url, (el) => el.child(v_flex().gap(6).border_t(1).border_color(t.border).pt(9)
+            .child(label("LATEST REPLY")).child(comment("rq-last-" + i, last)))));
+      });
+    } else if (this.section === "Checks") {
+      if (!items.length) body.child(empty("No checks on this revision."));
+      if (items.length < contexts?.totalCount) body.child(fact("Showing the first " + items.length + " of " + contexts.totalCount + " checks.", t.working));
+      const state = (item) => item.state || item.conclusion || item.status;
+      const rank = (item) => ({ Failed: 0, Pending: 1 }[checkLabel(state(item), t)[0]] ?? 2);
+      body.child(v_flex().children([...items].sort((a, b) => rank(a) - rank(b)).map((item, i) => {
+        const url = item.detailsUrl || item.targetUrl;
+        return h_flex().gap(10).py(9).border_b(1).border_color(t.border).items_center()
+          .child(div().w(94).text_size(10.5).text_color(checkLabel(state(item), t)[1]).child(state(item).replaceAll("_", " ").toLowerCase()))
+          .child(div().flex_1().min_w(0).text_size(11.5).child(item.name || item.context))
+          .when(!!url, (el) => el.child(link("rq-check-" + i, "Logs ↗", url)));
+      })));
+    } else {
+      body.child(label("FACTORY RUNS"));
+      if (!this.runs.length) body.child(fact(this.runError || "No linked Factory runs."));
+      this.runs.forEach((r, i) => body.child(h_flex().id("rq-run-" + i).p(11).gap(10).items_center().rounded(8).bg(t.raised)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click(() => openOverlay({ mod: "factory", kind: "dialog", width: 744, height: 0.81, modal: true, props: { start: r } }))
+        .child(v_flex().flex_1().min_w(0).gap(4)
+          .child(div().text_size(12).truncate().child(r.task || r.workflow))
+          .child(fact([r.workflow, r.status, ago(new Date(r.touched).toISOString()) + " ago"].join(" · "))))
+        .child(fact("View run →", t.accent))));
+      body.child(label("REVIEW AND FIX JOBS"));
+      body.child(jobs.length ? v_flex().children(jobs.map(jobRow)) : fact("No jobs started from here."));
+    }
+    return v_flex().id("rq-dialog").track_focus(this.handle).size_full().bg(t.popover).text_color(t.foreground)
+      .border_t(3).border_color(t.accent)
+      .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); } })
+      .child(v_flex().flex_none().px(22).pt(16).gap(8)
+        .child(h_flex().gap(8).items_center()
+          .child(link("rq-open", pr.repository.nameWithOwner + " #" + pr.number + " ↗", pr.url))
+          .child(fact(who(pr) + " · " + ago(pr.updatedAt) + " ago")).child(div().flex_1())
+          .child(btn("rq-reload", this.loading ? "Updating…" : "Refresh", "secondary", (_e, cx) => this.loadDetails(cx)).h(25).px(9))
+          .child(btn("rq-close", "Close", "secondary", () => closeOverlay(props().overlay)).h(25).px(9)))
+        .child(div().text_size(17).font_semibold().child(pr.title))
+        .child(h_flex().gap(9).items_center()
+          .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(10.5).text_color(t.muted).child(pr.headRefName + " → " + pr.baseRefName))
+          .when(pr.changedFiles != null, (el) => el.child(fact(pr.changedFiles + (pr.changedFiles === 1 ? " file" : " files")))
+            .child(fact("+" + pr.additions, GREEN)).child(fact("−" + pr.deletions, t.blocked))))
+        .child(h_flex().gap(7).items_center().flex_wrap()
+          .child(badge(!isOpen(pr) ? pr.state : pr.isDraft ? "Draft" : "Open", isOpen(pr) ? t.accent : t.muted))
+          .child(badge(c ? "CI " + ci.toLowerCase() : ci, ciColor))
+          .child(badge(th.open + " open · " + th.resolved + " resolved" + (th.total > th.open + th.resolved ? " (partial)" : ""), th.open ? t.working : t.muted))
+          .when(!!decision && isOpen(pr), (el) => el.child(badge(decision[0], decision[1]))))
+        .child(h_flex().gap(7).child(tab("Overview")).child(tab("Threads", th.total))
+          .child(tab("Checks", contexts?.totalCount)).child(tab("Activity", jobs.length + this.runs.length))))
+      .child(div().id("rq-body-" + this.section).flex_1().min_h(0).bg(t.background).overflow_y_scrollbar().child(body))
+      .child(v_flex().flex_none().px(20).py(14).gap(6)
+        .when(!!this.detailError || !!this.err, (el) => el.child(fact(this.detailError || this.err, t.blocked)))
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().truncate().font_family(MONO).text_size(10.5).text_color(t.dim).child(pr.headRefOid?.slice(0, 8) || pr.repository.name))
+          .child(btn("rq-github", "GitHub ↗", "secondary", () => exec("open", [pr.url])))
+          .when(canFix, (el) => el.child(btn("rq-fix", "Fix comments", "secondary", (_e, cx) => this.go("fix", cx))))
+          .when(isOpen(pr), (el) => el.child(btn("rq-review", "Review", "primary", (_e, cx) => this.go("review", cx))))));
   }
 
   render(cx) {
