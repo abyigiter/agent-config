@@ -451,6 +451,12 @@ export default class Factory extends View {
     } else {
       const fields = [["Started", d.created], ["Branch", d.branch], ["Worktree", r.worktree], ["Lane", d.lane],
         ["Review level", d.reviewer], ["Steward", d.steward || r.steward], ["Budget", budgetFacts(r)]];
+      const pr = r.pr_status;
+      if (pr?.state) {
+        fields.push(["PR last seen", pr.state.replaceAll("_", " ")], ["PR head", pr.head?.slice(0, 12)]);
+        if (pr.checks) fields.push(["PR checks", `${pr.checks} · ${pr.failed} failed · ${pr.pending} pending`],
+          ["PR review", pr.review.toLowerCase().replaceAll("_", " ")], ["Open threads", String(pr.unresolved ?? "unknown")]);
+      }
       body.child(v_flex().children(fields.filter(([, val]) => val).map(([key, val]) => entry(key, val))));
       const roles = Object.entries(d.timing);
       if (roles.length) {
@@ -468,7 +474,7 @@ export default class Factory extends View {
         .child(div().p(10).rounded(9).bg(t.background).text_size(11).child(r.question))))
       .when(canAnswer, (el) => el.child(Textarea.new(this.answer).p(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(11.3)))
       .when(r.status === "blocked" && !canAnswer && !r.budget_block, (el) => el.child(note("Answer in the agent tab.")))
-      .when(canCheck, (el) => el.child(div().text_size(11).text_color(t.muted).child("Check GitHub for a merge or closure. Checking leaves open PRs unchanged.")))
+      .when(canCheck, (el) => el.child(div().text_size(11).text_color(t.muted).child("Check PR refreshes Run details from GitHub. It won’t restart the watcher or merge the PR.")))
       .when(r.watcher_health === "overdue", (el) => el.child(div().text_size(11).text_color(t.muted).child("The watcher is running but has missed several GitHub checks. See steward/log in the run folder.")))
       .when(!!this.err, (el) => el.child(div().text_size(10.5).text_color(t.blocked).child(this.err)));
     return v_flex().id("fb-dialog").track_focus(this.handle)

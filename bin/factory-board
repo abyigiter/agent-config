@@ -202,12 +202,17 @@ for root, snap in snapshots.items():
         revision = s.get("steward_rev") or "0"
         suffix = "" if revision == "0" else f".{revision}"
         linked = items.get(d)
+        try:
+            pr_status = json.loads(s.get("pr_status") or "null")
+        except (ValueError, TypeError):
+            pr_status = None
         runs.append({
             "dir": d, "repo": repo,
             "workflow": s.get("workflow", "?"), "task": s.get("task", ""), "status": st,
             "step": s.get("step", ""), "tier": s.get("tier", ""), "round": s.get("round", ""),
             "replan": s.get("replan", ""), "pr": s.get("pr", ""), "worktree": s.get("worktree", ""),
             "steward": s.get("steward", ""), "pr_outcome": s.get("pr_outcome", ""),
+            "pr_status": pr_status if isinstance(pr_status, dict) else None,
             "steward_rev": revision,
             "watcher_health": watcher_health(d, s, revision) if monitored else "",
             "stop_requested": bool(s.get("pr")) and head(os.path.join(d, "steward", f"stop{suffix}"), 1) == s["pr"],

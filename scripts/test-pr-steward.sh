@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Tests for bin/pr-steward reply validation and posting, with fake gh/pi and a local git remote.
+# Tests for bin/pr-steward reply validation and posting, with fake Git, GitHub and workers.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 F="$(mktemp -d)"; F="$(cd "$F" && pwd -P)"; trap 'rm -rf "$F"' EXIT
 unset AGENT_STATE_RUN HC_TERMINAL_ID HC_AGENT_ROLE
-export AGENT_STATE_DIR="$F/state"
+export AGENT_STATE_DIR="$F/state" HOME="$F" FAKE="$F" PATH="$F/bin:$PATH"
 mkdir -p "$F/bin"
 
-# Fake gh: logs every call to $F/gh.log. The first `pr view` returns the OPEN snapshot, later ones CLOSED.
+# The first poll sees an open PR. Guards read the current head without advancing the poll.
 # A resolve mutation for the thread named in $F/fail-resolve returns a GraphQL error (exit 0, like gh).
 cat >"$F/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -39,6 +39,7 @@ case "$1" in
     fi
     if [[ "$2" == -X ]]; then
       log "post $*"
+      [[ "${RACE:-}" != reply ]] || cp "$FAKE/new-head" "$FAKE/changed"
       if [[ -f "$FAKE/fail-post" ]]; then echo "post boom" >&2; exit 1; fi
       [[ "$*" =~ comments/([0-9]+)/replies ]]
       touch "$AGENT_STATE_DIR/posted-${BASH_REMATCH[1]}"
@@ -46,8 +47,37 @@ case "$1" in
       exit 0
     fi
     ;;
+  run)
+    case "$2" in
+      view)
+        log "run-view"
+        [[ "${RACE:-}" != probe ]] || cp "$FAKE/new-head" "$FAKE/changed"
+        [[ "${RACE:-}" != replacement ]] || sed 's/FAILURE/SUCCESS/;s|runs/42|runs/43|' "$FAKE/snap.json" > "$FAKE/changed"
+        state=completed
+        [[ "${RACE:-}" != running ]] || state=in_progress
+        printf '{"headSha":"%s","attempt":1,"status":"%s","conclusion":"failure"}\n' "$sha" "$state"
+        ;;
+      rerun) log "rerun $*" ;;
+    esac
+    exit 0
+    ;;
   pr)
     if [[ "$2" == view ]]; then
+      if [[ "$*" != *mergeStateStatus* && "$*" == *headRefOid* ]]; then
+        log guard
+        if [[ "${RACE:-}" == reservation && "$*" == *statusCheckRollup* ]] && grep -q '^rollup$' "$FAKE/gh.log"; then
+          cp "$FAKE/new-head" "$FAKE/changed"
+        fi
+        [[ "$*" != *statusCheckRollup* ]] || log rollup
+        if [[ -f "$FAKE/pushed" ]]; then
+          log lag
+          mv "$FAKE/pushed" "$FAKE/changed"
+          cat "$FAKE/snap.json"
+          exit 0
+        fi
+        if [[ -f "$FAKE/changed" ]]; then cat "$FAKE/changed"; else cat "$FAKE/snap.json"; fi
+        exit 0
+      fi
       log "pr-view"
       if [[ -n "${PROBE_RUN:-}" ]]; then
         factory-board 0 >"$FAKE/live.json"
@@ -68,6 +98,8 @@ EOF
 # Fake pi: writes a valid steward report to stdout and copies the pre-configured replies into the round dir.
 cat >"$F/bin/pi" <<'EOF'
 #!/usr/bin/env bash
+echo worker >>"$FAKE/gh.log"
+[[ "${RACE:-}" != worker ]] || cp "$FAKE/new-head" "$FAKE/changed"
 if [[ -n "${REASSIGN_RUN:-}" ]]; then agent-state set "$REASSIGN_RUN" pr=2; fi
 [[ ! -f "$FAKE/replies.json" ]] || cp "$FAKE/replies.json" "${FAKE_REPLIES_PATH:?}"
 cat <<'REPORT'
@@ -80,11 +112,32 @@ REPORT
 EOF
 chmod +x "$F/bin"/*
 
-# Git fixtures: a remote and a clean clone on main (the branch the snapshot reports).
-mkdir -p "$F/remote"
-(cd "$F/remote" && git init -q -b main && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init)
-git clone -q "$F/remote" "$F/work"
-sha="$(git -C "$F/work" rev-parse HEAD)"
+# Keep the watcher and all shipping probes inside the fixture.
+mkdir "$F/work"
+export sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+cat > "$F/bin/git" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -C|symbolic-ref) exit 1 ;;
+  remote) echo https://github.com/o/r.git ;;
+  branch) echo "${TEST_BRANCH:-main}" ;;
+  rev-parse)
+    case "$2" in
+      --show-toplevel) echo "$FAKE/work" ;;
+      HEAD) echo "${PUSH_SHA:-$sha}" ;;
+      *) echo "$sha" ;;
+    esac ;;
+  ls-remote) if [ "$2" = --heads ]; then printf '%s\t%s\n' "$sha" "$4"; fi ;;
+  push)
+    echo push >> "$FAKE/gh.log"
+    sed "s/$sha/$PUSH_SHA/" "$FAKE/snap.json" > "$FAKE/pushed" ;;
+  status|fetch|merge) ;;
+  rev-list) if [ -n "$PUSH_SHA" ]; then echo 1; else echo 0; fi ;;
+  *) echo "unexpected git: $*" >&2; exit 1 ;;
+esac
+EOF
+printf '#!/bin/sh\nexit 1\n' > "$F/bin/herdr-app"
+chmod +x "$F/bin/git" "$F/bin/herdr-app"
 cat >"$F/snap.json" <<EOF
 {"state":"OPEN","headRefName":"main","headRefOid":"$sha","statusCheckRollup":[],"number":1,"url":"https://github.com/o/r/pull/1"}
 EOF
@@ -92,7 +145,7 @@ cat >"$F/snap-closed.json" <<EOF
 {"state":"CLOSED","headRefName":"main","headRefOid":"$sha","statusCheckRollup":[],"number":1,"url":"https://github.com/o/r/pull/1"}
 EOF
 cat >"$F/threads.json" <<'EOF'
-{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+{"data":{"repository":{"pullRequest":{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewThreads":{"nodes":[
 {"id":"THREAD1","isResolved":false,"comments":{"nodes":[{"databaseId":101,"author":{"login":"alice"},"body":"fix this","path":"a.txt","line":1,"url":"https://x"}]}},
 {"id":"THREAD2","isResolved":false,"comments":{"nodes":[{"databaseId":202,"author":{"login":"bob"},"body":"fix that","path":"b.txt","line":2,"url":"https://x"}]}}
 ]}}}}}
@@ -107,7 +160,7 @@ watch() {
   [[ -z "${1:-}" ]] || printf '%s\n' "$1" >"$F/replies.json"
   [[ -z "${2:-}" ]] || echo THREAD2 >"$F/$2"
   PATH="$F/bin:$PATH" FAKE="$F" FAKE_REPLIES_PATH="$d/steward/round-1/replies.json" \
-    PR_STEWARD_POLL=1 "$here/bin/pr-steward" watch "$d"
+    PR_STEWARD_POLL=1 "${3:-$here/bin/pr-steward}" watch "$d"
   result="$("$here/bin/agent-state" get "$d" steward)"
   seen="$d/steward/seen"
 }
@@ -151,12 +204,77 @@ PATH="$F/bin:$PATH" FAKE="$F" PR_STEWARD_POLL=1 "$here/bin/pr-steward" watch "$d
 [[ "$(grep -c '^post ' "$F/gh.log")" == 2 ]]
 echo "ok   restart confirms resolution without repeating either reply"
 
+# A failed workflow still belongs to its old SHA after another push.
+mv "$F/threads.json" "$F/review-threads"
+mv "$F/snap.json" "$F/open"
+echo '{"data":{"repository":{"pullRequest":{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewThreads":{"nodes":[]}}}}}' > "$F/threads.json"
+sed 's|"statusCheckRollup":\[\]|"statusCheckRollup":[{"status":"COMPLETED","conclusion":"FAILURE","name":"test","detailsUrl":"https://github.com/o/r/actions/runs/42"}]|' "$F/open" > "$F/snap.json"
+sed "s/$sha/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/" "$F/open" > "$F/new-head"
+for race in worker probe running replacement reservation; do
+  RACE="$race" watch '[]'
+  [[ "$result" == "done" && ! -s "$seen" && "$(grep -c ^worker "$F/gh.log")" == 1 ]]
+  [[ "$("$here/bin/agent-state" get "$d" steward_round)" == 1 ]]
+  if grep -q '^rerun' "$F/gh.log"; then exit 1; fi
+  python3 - "$d" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).parent.parent / "factory.sqlite3") as db:
+    assert not db.execute("SELECT 1 FROM actions").fetchone()
+PY
+  if [[ "$race" == reservation ]]; then
+    grep -q ship.released <("$here/bin/agent-state" events "$d")
+  fi
+  [[ "$race" == running ]] || mv "$F/changed" "$F/changed-$race"
+done
+watch '[]'
+[[ "$result" == "done" && "$(<"$seen")" == "ci:$sha" && "$(grep -c ^rerun "$F/gh.log")" == 1 ]]
+echo "ok   superseded or already running CI is skipped, a current failure reruns once"
+mv "$F/review-threads" "$F/threads.json"
+mv "$F/open" "$F/snap.json"
+mv "$F/resolved" "$F/previous-resolution"
+RACE=reply watch "[$first,$second]"
+[[ "$result" == "done" && "$(grep -c '^post ' "$F/gh.log")" == 1 ]]
+if grep -q '^resolve ' "$F/gh.log"; then exit 1; fi
+[[ -z "$("$here/bin/agent-state" get "$d" steward_post)" ]]
+mv "$F/changed" "$F/changed-reply"
+echo "ok   a push after the first reply prevents a stale resolve and the rest of the batch"
+
 # Drive both post-ship launch paths without contacting a model or creating a real commit.
 mkdir "$F/cli"
 cp "$here/bin/pr-steward" "$F/cli/"
-for tool in agent-state factory_budget.py role-result; do
+for tool in agent-state factory_budget.py factory_pr.py role-result; do
   ln -s "$here/bin/$tool" "$F/cli/$tool"
 done
+cat > "$F/cli/role-agent" <<'EOF'
+#!/bin/sh
+printf '%s\n' '```json' '{"verdict":"OK"}' '```'
+EOF
+chmod +x "$F/cli/role-agent"
+mv "$F/threads.json" "$F/both-threads"
+python3 - "$F/both-threads" > "$F/threads.json" <<'PY'
+import json, sys
+threads = json.load(open(sys.argv[1]))
+threads["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"].pop()
+print(json.dumps(threads))
+PY
+mv "$F/snap.json" "$F/original"
+for fork in true false; do
+  sed "s|\"headRefName\":\"main\"|\"isCrossRepository\":$fork,\"headRefName\":\"feat/test\"|" "$F/original" > "$F/snap.json"
+  TEST_BRANCH=feat/test PUSH_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb watch "[$first]" "" "$F/cli/pr-steward"
+  if [[ "$fork" == true ]]; then
+    [[ "$result" == blocked && ! -s "$seen" ]]
+    if grep -Eq '^(push|post|resolve)' "$F/gh.log"; then exit 1; fi
+  else
+    [[ "$result" == done && "$(<"$seen")" == THREAD1:101 ]]
+    [[ "$(grep -c ^push "$F/gh.log")" == 1 && "$(grep -c ^lag "$F/gh.log")" == 1 ]]
+    [[ "$(grep -c '^post ' "$F/gh.log")" == 1 && "$(grep -c '^resolve ' "$F/gh.log")" == 1 ]]
+  fi
+done
+mv "$F/changed" "$F/pushed-head"
+mv "$F/original" "$F/snap.json"
+mv "$F/both-threads" "$F/threads.json"
+echo "ok   fork pushes are blocked and a delayed own head gets one reply and resolution"
+
 cat > "$F/cli/role-agent" <<'EOF'
 #!/bin/sh
 echo reviewer >> "$FAKE/launched"
@@ -351,7 +469,7 @@ echo "ok   reassignment during startup state reads prevents the first GitHub cal
 d="$("$here/bin/agent-state" run implement "legacy CI marker")"
 mkdir -p "$d/steward"
 echo "ci:$sha" > "$d/steward/seen"
-echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' > "$F/threads.json"
+echo '{"data":{"repository":{"pullRequest":{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewThreads":{"nodes":[]}}}}}' > "$F/threads.json"
 for pr in 1 2; do
   mv "$F/viewed" "$F/before-ci-$pr"
   cat > "$F/snap.json" <<EOF
@@ -409,6 +527,64 @@ echo "ok   only an inactive revision can reconcile and a replay cannot query or 
 
 agent-state set "$d" steward=watching pr_outcome=
 mv "$F/viewed" "$F/before-open"
+cat > "$F/snap.json" <<EOF
+{"state":"OPEN","number":1,"url":"$pr","headRefName":"main","headRefOid":"$sha","mergeable":"MERGEABLE",
+"mergeStateStatus":"CLEAN","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}
+EOF
+echo '{"data":{"repository":{"pullRequest":{"headRefOid":"'"$sha"'","reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}' > "$F/threads.json"
+pr-steward reconcile "$d"
+factory-board --run "$d" | python3 -c '
+import json, os, sys
+r, = json.load(sys.stdin)["runs"]
+assert r["pr_status"] == dict(state="ready", head=os.environ["sha"], checks="passing", pending=0,
+                              failed=0, review="APPROVED", unresolved=0), r
+assert r["watcher_health"] == "missing" and r["steward"] == "watching"
+'
+echo "ok   Check PR refreshes the open head and readiness without restarting monitoring"
+python3 -B - "$here/bin" <<'PY'
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import factory_pr as pr
+base = Path(os.environ["FAKE"])
+data = json.loads((base/"snap.json").read_text())
+threads = json.loads((base/"threads.json").read_text())
+pr.gh = lambda *args: data if args[0] == "pr" else threads
+target = pr.head(data)
+for key, value in (("url", "https://github.com/other/r/pull/1"), ("headRefName", "other"), ("state", "CLOSED")):
+    old, data[key] = data[key], value
+    try:
+        pr.require_head("1", target)
+        raise AssertionError(key)
+    except pr.Superseded:
+        pass
+    data[key] = old
+
+def state(expected, **changes):
+    original = data.copy()
+    data.update(changes)
+    actual = pr.snapshot("1")["summary"]["state"]
+    assert actual == expected, (expected, actual)
+    data.update(original)
+
+state("conflicts", mergeable="CONFLICTING")
+state("changes_requested", reviewDecision="CHANGES_REQUESTED")
+state("review_required", reviewDecision="REVIEW_REQUIRED")
+state("draft", isDraft=True)
+state("checks_pending", statusCheckRollup=[{"status":"IN_PROGRESS"}])
+state("checks_failing", statusCheckRollup=[{"__typename":"StatusContext","state":"ERROR","context":"build"}])
+for key in ("reviewDecision","mergeStateStatus","mergeable","isDraft","statusCheckRollup"):
+    state("unknown", **{key: None})
+state("unknown", statusCheckRollup=[])
+state("unknown", statusCheckRollup=[{"status":"COMPLETED"}])
+reviews = threads["data"]["repository"]["pullRequest"]["reviewThreads"]
+reviews["nodes"] = [{"isResolved":False, "comments":{"nodes":[]}}]
+state("unresolved_threads")
+reviews.update(nodes=[], pageInfo={"hasNextPage":True})
+state("unknown")
+PY
+echo "ok   readiness requires complete, positive evidence and counts unresolved threads"
+mv "$F/viewed" "$F/before-missing"
 printf '{"state":"OPEN","number":1,"url":"%s"}\n' "$pr" >"$F/snap.json"
 if pr-steward reconcile "$d" 2>"$F/err"; then exit 1; fi
 grep -q 'still open' "$F/err"
@@ -419,5 +595,5 @@ pr-steward reconcile "$d"
 agent-state set "$d" steward=watching pr_outcome=
 if CHANGE_RUN="$d" pr-steward reconcile "$d" 2>"$F/err"; then exit 1; fi
 grep -q 'PR changed' "$F/err"
-[[ "$(agent-state get "$d" pr)" == 2 && -z "$(agent-state get "$d" pr_outcome)" ]]
+[[ "$(agent-state get "$d" pr)" == 2 && -z "$(agent-state get "$d" pr_outcome)" && -z "$(agent-state get "$d" pr_status)" ]]
 echo "ok   open stays open, closed stays distinct from merged, reassignment wins over late results"
