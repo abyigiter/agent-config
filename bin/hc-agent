@@ -285,9 +285,9 @@ if [[ "$prompt" == *'fenced json block'* ]] && ! result="$("$validator" "$out" s
   fi
 fi
 # Time per role, summed over rounds, in the run's state.md (when the prompt lives in a run dir).
-if [[ -f "$run_dir/state.md" ]] && command -v agent-state >/dev/null; then
+if [[ -f "$run_dir/state.md" ]]; then
   k="${role//-/_}_secs"
-  prev="$(agent-state get "$run_dir" "$k" 2>/dev/null || true)"
+  prev="$("${0:A:h}/agent-state" get "$run_dir" "$k" 2>/dev/null || true)"
   metrics=("$k=$(( ${prev:-0} + SECONDS - started ))")
   # Save the decision with the timing event before a subsequent pass overwrites this file.
   if [[ "$role" == reviewer* && ( "$result" == ok || "$result" == blocked ) ]]; then
