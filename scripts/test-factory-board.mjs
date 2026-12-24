@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { board, canOpenPR, queueParent, reason } from "../herdr/mods/factory/board.js";
+import { board, canOpenPR, featureProgress, queueParent, reason } from "../herdr/mods/factory/board.js";
 
 const panes = [{ cwd: "/api", terminal: "t1" }, { cwd: "/web", terminal: "t2" }];
 const terminals = [{ address: "t1", state: "live" }, { address: "t2", state: "live", parent: "t1" }];
@@ -54,3 +54,68 @@ assert.equal(board(data, "", "GLOBAL").counts.queue, 1);
 assert.equal(board(data, "web", "global").queues.length, 0);
 assert.equal(board(data, "", "which region").counts.attention, 2);
 console.log("ok   Factory station counts, blocker order, repo filters and linked queue search");
+
+// Feature groups: grouped runs stay in buckets and counts, `grouped` marks them for the panel,
+// historical linked dirs are kept, and idle feature repos still join the picker.
+const feats = [
+  { id: "checkout", name: "Checkout v2", repo: "web", owner: "live", terminal: "t9",
+    refs: ["epic #5882", "pr #6212"], pending: 2, inbox: ["Ship shipping labels", "Fix checkout tax"],
+    runs: ["/web/checkout-1", "/web/checkout-2", "/old/checkout-hist"] },
+];
+const fruns = [
+  { repo: "web", dir: "/web/checkout-1", task: "Checkout labels", status: "blocked", budget_block: "Review limit", touched: 20 },
+  { repo: "web", dir: "/web/checkout-2", task: "Checkout tax fix", status: "done", touched: 10 },
+  { repo: "api", dir: "/api/auth", task: "Auth", status: "running", touched: 5 },
+];
+const fdata = { runs: fruns, features: feats };
+assert.equal(featureProgress([{ status: "abandoned" }, { status: "stale" }, fruns[1]], 1),
+  "1 abandoned · 1 stale · 1 done · 1 follow-up");
+const fb = board(fdata, "", "");
+assert.equal(fb.features.length, 1);
+assert.deepEqual(fb.features[0].runs.map((r) => r.dir), ["/web/checkout-1", "/web/checkout-2"]);
+assert.deepEqual(fb.features[0].historical, ["/old/checkout-hist"]);
+assert.deepEqual(fb.counts, { attention: 1, running: 1, queue: 0, watch: 0, finished: 1 });
+assert.ok(fb.buckets.attention.some((r) => r.dir === "/web/checkout-1"));
+assert.ok(fb.buckets.finished.some((r) => r.dir === "/web/checkout-2"));
+assert.ok(fb.grouped.has("/web/checkout-1"));
+assert.ok(fb.grouped.has("/web/checkout-2"));
+assert.ok(!fb.grouped.has("/api/auth"));
+assert.equal(fb.repos.get("web").attention, 1);
+assert.equal(fb.repos.get("api").running, 1);
+
+const linked = "https://github.com/org/web/pull/6212";
+const standalone = "https://github.com/org/web/pull/6213";
+const runs = [{ ...fruns[0], pr: linked + "?tab=files#discussion_r1" }];
+const feature = { ...feats[0], prs: [linked, standalone, standalone, "file:///tmp/test"] };
+assert.deepEqual(board({ runs, features: [feature] }).features[0].prs, [linked, standalone]);
+assert.deepEqual(board({ runs, features: feats }).features[0].prs, [runs[0].pr]);
+
+// Search surfaces a feature by name, refs, inbox or any of its runs.
+assert.equal(board(fdata, "", "shipping labels").features.length, 1);
+assert.equal(board(fdata, "", "epic #5882").features.length, 1);
+assert.equal(board(fdata, "", "tax").features.length, 1);
+assert.equal(board(fdata, "", "auth").features.length, 0);
+assert.equal(board(fdata, "", "auth").buckets.running.length, 1);
+assert.equal(board(fdata, "api", "").features.length, 0);
+assert.equal(board(fdata, "web", "").features.length, 1);
+
+// A run's own feature field binds it even without a dir list.
+const byField = {
+  runs: [{ repo: "web", dir: "/w", feature: "checkout", status: "done", touched: 1 }],
+  features: [{ id: "checkout", name: "Checkout", repo: "web", owner: "unknown", runs: [], refs: [], inbox: [], pending: 0 }],
+};
+const byFieldBoard = board(byField, "", "");
+assert.equal(byFieldBoard.features.length, 1);
+assert.equal(byFieldBoard.features[0].runs.length, 1);
+assert.ok(byFieldBoard.grouped.has("/w"));
+
+// Idle feature repos remain selectable in the repo picker.
+const idleBoard = board({ runs: [], features: [{ id: "beta", name: "Beta", repo: "idle-repo", owner: "unknown",
+  refs: [], inbox: [], pending: 1, runs: [] }] }, "", "");
+assert.equal(idleBoard.features.length, 1);
+assert.ok(idleBoard.repos.has("idle-repo"));
+
+// Legacy snapshots carry no groups.
+assert.deepEqual(all.features, []);
+assert.equal(all.grouped.size, 0);
+console.log("ok   Feature grouping, full counts, historical runs and idle repo picker");

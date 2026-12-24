@@ -116,7 +116,7 @@ valid_dir() {
     ( -f "$1/state.md" || -f "${1:h:h}/factory.sqlite3" ) ]] || die "not a run dir under $base: ${1:-}"
 }
 
-store() { python3 "$storage" "$@"; }
+store() { python3 -B "$storage" "$@"; }
 get() { valid_dir "$1"; store "${1:h:h}" get "$@"; }
 set_state() { valid_dir "$1"; store "${1:h:h}" set "$@"; }
 

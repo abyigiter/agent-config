@@ -378,7 +378,13 @@ Same names and arguments on both platforms.
 
 `agent-run [--pi] <workflow> "<task>" [args]` runs a whole workflow without a chat: it creates the run dir, prints it, runs the main session as `claude -p` (or `pi -p`), writes `main.log` and `report.md` there, and exits 0 when the run ends done, 4 when it is blocked (the question is in `report.md`; headless runs never wait for an answer), 1 otherwise. Start it from a Herdr terminal and its roles still run as live Herdr helpers. Verified on a real Mac: a headless `/implement` fixed a bug, added its test and passed the Astra review in about 4 minutes.
 
-**Factory Manager.** Use one Herdr chat for assignments across checkouts. Type `$factory` in Codex or `/factory` in Claude Code, Pi or Antigravity. With no arguments it shows status. For example, try this in Codex after replacing the paths with your own.
+**Feature sessions.** Keep one Herdr chat per feature. In that feature's repo, say `$factory bind "Payments" to epic #100 and link issue #101` in Codex, or use `/factory` elsewhere. Subsequent interactive runs attach automatically. Link older runs with `agent-queue feature link Payments run <run-dir>`. Factory groups the runs, PRs, blockers and pending follow-ups.
+
+From another chat, say `$factory send Payments in billing a follow-up to check invoice rounding`. Manager assignments matching an exact linked number or branch also go to that inbox. An inbox item never starts a new worker or types into your terminal. The owner checks at workflow boundaries or when you ask `$factory inbox`. It stays pending until the owner acknowledges completion.
+
+For a replacement chat in the same repo, use `$factory recover Payments`. Review the saved decisions, outstanding work and PRs before taking over. Release a live owner with `agent-queue feature release Payments` in the original session. Recovery preserves the inbox and run history, not the entire conversation.
+
+**Factory Manager.** Optionally use one Herdr chat for assignments across checkouts. Type `$factory` in Codex or `/factory` in Claude Code, Pi or Antigravity. With no arguments it shows status. For example, try this in Codex after replacing the paths with your own.
 
 ```text
 $factory In ~/src/billing fix empty invoices. In ~/src/analytics add a date filter. Keep both local.
