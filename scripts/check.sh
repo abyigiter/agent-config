@@ -40,6 +40,7 @@ echo "== agent-queue"
 ./scripts/test-agent-queue.sh || fail=1
 
 echo "== factory scheduler and shipping"
+node scripts/test-factory-board.mjs || fail=1
 ./scripts/test-factory-scheduler.sh || fail=1
 ./scripts/test-factory-ship.sh || fail=1
 

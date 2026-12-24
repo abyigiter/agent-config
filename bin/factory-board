@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from factory_state import (PROVIDER_DEFAULT, board_snapshot, check_directory, defer_reason,
-                           running_capacity, running_declarations, shared_limits)
+                           running_capacity, running_declarations, shared_limits, stale_direct_run)
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "48"
 selected = mode == "--run"
@@ -113,7 +113,10 @@ try:
     for sp in ls.get("spaces", []):
         for tb in sp.get("tabs", []):
             for t in tb.get("terminals", []):
-                tabs[t.get("terminal")] = {"tab": tb.get("id"), "space": sp.get("name"), "panes": len(tb.get("terminals", []))}
+                terminal = t.get("terminal")
+                if terminal:
+                    tabs[terminal] = {"terminal": terminal, "tab": tb.get("id"), "space": sp.get("name"),
+                                      "panes": len(tb.get("terminals", []))}
 except (OSError, ValueError, subprocess.SubprocessError):
     pass
 
@@ -172,6 +175,8 @@ for root, snap in snapshots.items():
         run = job.get("run") or ""
         if run:
             items[run] = {"id": jid, "dir": snap["repo"], "state": st}
+            if st == "failed" and job.get("rc") is not None:
+                items[run]["rc"] = job["rc"]
     # Board running count matches admission: running jobs plus running direct runs.
     counts["running"] = capacity.get(root, 0)
     pending_items = []
@@ -198,7 +203,7 @@ for root, snap in snapshots.items():
                 continue
         elif mtime < since and not monitored:
             continue
-        st = s.get("status", "?")
+        st = "stale" if stale_direct_run(d, s, mtime, items) else s.get("status", "?")
         revision = s.get("steward_rev") or "0"
         suffix = "" if revision == "0" else f".{revision}"
         linked = items.get(d)
@@ -218,6 +223,8 @@ for root, snap in snapshots.items():
             "queue": linked,
             "budget": budget_view(snap["budgets"].get(d), meta.get(linked["id"]) if linked else None),
             "panes": tabs.get(s.get("terminal")),
+            "terminal": s.get("terminal") if st in ("running", "blocked") else
+                        s.get("steward_terminal") if monitored else None,
         })
         if selected:
             runs[-1]["detail"] = run_detail(root, d, s, suffix)

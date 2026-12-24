@@ -367,7 +367,9 @@ print(json.dumps({"terminal":"fake-child"}))
     assert first.returncode == 0, first.stderr
     stale_dir = first.stdout.strip()
     with sqlite3.connect(base2/"stale-a"/"factory.sqlite3") as conn:
-        conn.execute("UPDATE runs SET updated=1 WHERE dir=?", (stale_dir,))
+        conn.execute("UPDATE runs SET updated=? WHERE dir=?", (time.time()-30*3600, stale_dir))
+    board = json.loads(subprocess.check_output(["factory-board", "48"], env=env2, cwd=stale_a))
+    assert board["runs"][0]["status"] == "stale" and not board["queues"]
     second = subprocess.run(["agent-state", "run", "implement", "new"], env=env2, cwd=stale_b,
                             capture_output=True, text=True, timeout=20)
     assert second.returncode == 0, second.stderr
