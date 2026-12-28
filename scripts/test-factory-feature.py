@@ -324,3 +324,24 @@ else:
     assert t in reassigned["runs"]
     assert pr_refs <= set(reassigned["refs"]) and pr_urls <= set(reassigned["prs"])
     print("ok   branch conflict, vague continuation phrases and run PR history transfer")
+
+    review = fresh("review")
+    run("git", "checkout", "-q", "-b", "chore/unrelated", cwd=review)
+    at(t1=review, t2=review, t3=review)
+    url = "https://github.com/a-b/review/pull/41"
+    first = run("agent-state", "run", "cr", "high " + url, cwd=review)
+    run("agent-state", "set", first, "pr=" + url, "status=done")
+    feature("release", "high " + url, cwd=review)
+    second = run("agent-state", "run", "cr", "42", cwd=review, HC_TERMINAL_ID="t2")
+    run("agent-state", "run", "cr", "41", cwd=review, HC_TERMINAL_ID="t2", error="already belongs")
+    impl = run("agent-state", "run", "implement", "Implement checkout work", cwd=review, HC_TERMINAL_ID="t3")
+    council = run("agent-state", "run", "council-review", "43", cwd=review)
+    by_run = {g["runs"][0]: g for g in feature("list", cwd=review)}
+    assert by_run[first]["owner"] == "offline" and by_run[first]["refs"] == ["pr #41"]
+    assert by_run[second]["refs"] == ["pr #42"] and by_run[council]["refs"] == ["pr #43"]
+    assert run("agent-state", "get", first, "branch") == "chore/unrelated"
+    assert "branch chore/unrelated" in by_run[impl]["refs"]
+    run("agent-state", "run", "cr", "review current diff", cwd=review, HC_TERMINAL_ID="t2", error="already belongs")
+    run("agent-state", "run", "cr", "PR #44 branch chore/unrelated", cwd=review, HC_TERMINAL_ID="t2",
+        error="already belongs")
+    print("ok   PR reviews share a checkout without claiming its branch")
