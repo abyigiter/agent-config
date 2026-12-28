@@ -149,11 +149,17 @@ def run_prs(fields):
 
 
 def run_refs(fields, repo):
-    yield from json.loads(fields.get("feature_refs", "[]"))
+    refs = json.loads(fields.get("feature_refs", "[]"))
+    yield from refs
     branch = fields.get("branch")
-    if branch and branch not in ("main", "master", "HEAD"):
+    prs = run_prs(fields)
+    # A targeted review can start on an unrelated checkout branch.
+    pr_review = fields.get("workflow") in ("cr", "council-review") and (
+        bool(prs) or any(ref.startswith("pr #") for ref in refs)
+    )
+    if not pr_review and branch and branch not in ("main", "master", "HEAD"):
         yield reference("branch", branch, repo)
-    for pr in run_prs(fields):
+    for pr in prs:
         yield reference("pr", pr, repo)
 
 
